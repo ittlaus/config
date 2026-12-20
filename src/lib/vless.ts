@@ -145,6 +145,16 @@ export interface TemplateProfile {
   template: string;
 }
 
+export interface ScanDiagnostics {
+  total: number;
+  tlsFailed: number;
+  wsRejected: number;
+  cfError: number;
+  highLoss: number;
+  lowSpeed: number;
+  passed: number;
+}
+
 export interface ScanSettings {
   template: string;
   mode: ScanMode;
@@ -160,6 +170,8 @@ export interface ScanSettings {
   timeout: number;
   includeMetrics: boolean;
   stabilityCheck: boolean;
+  strictMode: boolean;
+  minSpeedMbps: number;
 }
 
 export interface ParsedVless {
@@ -174,6 +186,7 @@ export interface ParsedVless {
   remark: string;
   query: string;
   fingerprint: string;
+  alpn?: string;
 }
 
 export interface ScanResultItem {
@@ -187,6 +200,12 @@ export interface ScanResultItem {
   score: number;
   colo?: string;
   country?: string;
+  wsOk?: boolean;
+  wsStatus?: number | null;
+  httpStatus?: number | null;
+  tlsVersion?: string;
+  alpn?: string;
+  verified?: boolean;
   config: string;
   testedAt?: string;
 }

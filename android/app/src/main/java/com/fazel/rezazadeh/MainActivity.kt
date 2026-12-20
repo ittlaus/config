@@ -1,17 +1,23 @@
 package com.fazel.rezazadeh
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.VpnService
+import android.os.Build
 import android.os.Bundle
 import android.webkit.JavascriptInterface
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -19,6 +25,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
 
 class MainActivity : AppCompatActivity() {
@@ -26,10 +33,37 @@ class MainActivity : AppCompatActivity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     @Volatile
     private var scanJob: Job? = null
+    @Volatile
+    private var pendingVpnPayload: String? = null
+
+    private val vpnConsentLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val payload = pendingVpnPayload
+        pendingVpnPayload = null
+        if (result.resultCode == Activity.RESULT_OK && !payload.isNullOrBlank()) {
+            launchVpnService(payload)
+        } else {
+            emitVpnState(
+                JSONObject(XrayVpnService.currentState.toString())
+                    .put("status", "disconnected")
+                    .put("lastError", "مجوز VPN توسط کاربر رد شد.")
+            )
+        }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        XrayCoreBridge.initCoreEnv(filesDir.absolutePath)
+        XrayVpnService.updateState {
+            put("coreAvailable", XrayCoreBridge.isAvailable())
+            put("coreVersion", XrayCoreBridge.getVersion())
+        }
+        XrayVpnService.stateListener = { state ->
+            emitVpnState(state)
+        }
 
         webView = WebView(this)
         setContentView(webView)
@@ -45,13 +79,27 @@ class MainActivity : AppCompatActivity() {
         webView.setBackgroundColor(0xFF0B1120.toInt())
         webView.webViewClient = WebViewClient()
         webView.addJavascriptInterface(AndroidScannerBridge(), "AndroidScanner")
+        webView.addJavascriptInterface(AndroidVpnBridge(), "AndroidVpn")
         webView.loadUrl("file:///android_asset/scanner.html")
     }
 
     override fun onDestroy() {
+        XrayVpnService.stateListener = null
         scanJob?.cancel()
         scope.cancel()
         super.onDestroy()
+    }
+
+    private fun launchVpnService(payloadJson: String) {
+        val intent = Intent(this, XrayVpnService::class.java).apply {
+            action = XrayVpnService.ACTION_START
+            putExtra(XrayVpnService.EXTRA_PAYLOAD, payloadJson)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(intent)
+        } else {
+            startService(intent)
+        }
     }
 
     private fun emitToWeb(payload: JSONObject) {
@@ -59,6 +107,24 @@ class MainActivity : AppCompatActivity() {
         runOnUiThread {
             if (!isFinishing && !isDestroyed) {
                 webView.evaluateJavascript("window.__onNativeScanEvent && window.__onNativeScanEvent($quoted);", null)
+            }
+        }
+    }
+
+    private fun emitVpnState(payload: JSONObject) {
+        val quoted = JSONObject.quote(payload.toString())
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed) {
+                webView.evaluateJavascript("window.__onNativeVpnState && window.__onNativeVpnState($quoted);", null)
+            }
+        }
+    }
+
+    private fun emitDelayResult(payload: JSONObject) {
+        val quoted = JSONObject.quote(payload.toString())
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed) {
+                webView.evaluateJavascript("window.__onNativeDelayResult && window.__onNativeDelayResult($quoted);", null)
             }
         }
     }
@@ -159,6 +225,117 @@ class MainActivity : AppCompatActivity() {
                 true
             } catch (_: Exception) {
                 false
+            }
+        }
+    }
+
+    inner class AndroidVpnBridge {
+        @JavascriptInterface
+        fun isXrayCoreAvailable(): Boolean = XrayCoreBridge.isAvailable()
+
+        @JavascriptInterface
+        fun getVpnState(): String {
+            return JSONObject(XrayVpnService.currentState.toString())
+                .put("coreAvailable", XrayCoreBridge.isAvailable())
+                .put("coreVersion", XrayCoreBridge.getVersion())
+                .toString()
+        }
+
+        @JavascriptInterface
+        fun startVpn(payloadJson: String): Boolean {
+            if (!XrayCoreBridge.isAvailable()) {
+                emitVpnState(
+                    JSONObject(XrayVpnService.currentState.toString())
+                        .put("status", "error")
+                        .put("coreAvailable", false)
+                        .put("lastError", "هسته Xray-core (libv2ray.aar) در این APK نصب نشده است.")
+                )
+                return false
+            }
+            runOnUiThread {
+                val prepareIntent = VpnService.prepare(this@MainActivity)
+                if (prepareIntent != null) {
+                    pendingVpnPayload = payloadJson
+                    vpnConsentLauncher.launch(prepareIntent)
+                } else {
+                    launchVpnService(payloadJson)
+                }
+            }
+            return true
+        }
+
+        @JavascriptInterface
+        fun stopVpn(): Boolean {
+            return try {
+                val intent = Intent(this@MainActivity, XrayVpnService::class.java).apply {
+                    action = XrayVpnService.ACTION_STOP
+                }
+                startService(intent)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun testConfigDelay(id: String, configJson: String, testUrl: String) {
+            scope.launch(Dispatchers.IO) {
+                val delayMs = XrayCoreBridge.measureOutboundDelay(
+                    configJson,
+                    testUrl.ifBlank { "https://www.gstatic.com/generate_204" }
+                )
+                emitDelayResult(
+                    JSONObject()
+                        .put("id", id)
+                        .put("delayMs", delayMs)
+                )
+            }
+        }
+
+        @JavascriptInterface
+        fun saveTunnelSettings(settingsJson: String): Boolean {
+            return try {
+                getSharedPreferences("xray_vpn_prefs", Context.MODE_PRIVATE)
+                    .edit()
+                    .putString("tunnel_settings", settingsJson)
+                    .apply()
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun getInstalledApps(): String {
+            return try {
+                val pm = packageManager
+                val launcherIntent = Intent(Intent.ACTION_MAIN).apply {
+                    addCategory(Intent.CATEGORY_LAUNCHER)
+                }
+                val resolveList = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.queryIntentActivities(launcherIntent, PackageManager.ResolveInfoFlags.of(0))
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.queryIntentActivities(launcherIntent, 0)
+                }
+                val seen = HashSet<String>()
+                val arr = JSONArray()
+                for (ri in resolveList) {
+                    val pkg = ri.activityInfo?.packageName ?: continue
+                    if (pkg == packageName || !seen.add(pkg)) continue
+                    val appInfo = ri.activityInfo.applicationInfo
+                    val isSys = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+                    val label = ri.loadLabel(pm).toString()
+                    arr.put(
+                        JSONObject()
+                            .put("packageName", pkg)
+                            .put("label", label)
+                            .put("isSystem", isSys)
+                    )
+                }
+                arr.toString()
+            } catch (_: Exception) {
+                "[]"
             }
         }
     }

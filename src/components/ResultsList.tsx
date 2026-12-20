@@ -6,6 +6,7 @@ import {
   Copy,
   Download,
   FileJson,
+  Power,
   QrCode,
   RefreshCw,
   Star,
@@ -27,6 +28,8 @@ interface ResultsListProps {
   onNotify: (message: string) => void;
   onOpenQr: (item: ScanResultItem) => void;
   onOpenLocalRunner: () => void;
+  onConnectConfig?: (item: ScanResultItem) => void;
+  onExportXrayJson?: (item: ScanResultItem) => void;
 }
 
 type FamilyFilter = 'all' | '4' | '6' | 'pinned';
@@ -47,6 +50,8 @@ export function ResultsList({
   onNotify,
   onOpenQr,
   onOpenLocalRunner,
+  onConnectConfig,
+  onExportXrayJson,
 }: ResultsListProps) {
   const [familyFilter, setFamilyFilter] = useState<FamilyFilter>('all');
   const [sortKey, setSortKey] = useState<SortKey>('score');
@@ -409,6 +414,26 @@ export function ResultsList({
                         <span className="font-mono text-[#94A3B8]">
                           score {item.score.toFixed(1)}
                         </span>
+                        {item.wsOk === true && (
+                          <>
+                            <span className="text-[#334155]" aria-hidden="true">
+                              ·
+                            </span>
+                            <span className="font-mono text-[#34D399]">
+                              WS 101
+                            </span>
+                          </>
+                        )}
+                        {item.tlsVersion && (
+                          <>
+                            <span className="text-[#334155]" aria-hidden="true">
+                              ·
+                            </span>
+                            <span className="font-mono text-[#CBD5E1]">
+                              {item.tlsVersion}
+                            </span>
+                          </>
+                        )}
                       </div>
 
                       {item.speed > 0 && (
@@ -450,6 +475,16 @@ export function ResultsList({
                         <RefreshCw className={`h-3.5 w-3.5 ${isRetesting ? 'animate-spin text-[#60A5FA]' : ''}`} />
                       </button>
                     )}
+                    {onConnectConfig && (
+                      <button
+                        type="button"
+                        onClick={() => onConnectConfig(item)}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#10B981] px-3 py-1.5 text-xs font-semibold text-[#052E16] transition-colors hover:bg-[#34D399] whitespace-nowrap shrink-0"
+                      >
+                        <Power className="h-3.5 w-3.5" />
+                        اتصال VPN
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
@@ -461,6 +496,16 @@ export function ResultsList({
                       {isRowCopied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
                       {isRowCopied ? 'کپی شد' : 'کپی'}
                     </button>
+                    {onExportXrayJson && (
+                      <button
+                        type="button"
+                        onClick={() => onExportXrayJson(item)}
+                        aria-label={`دانلود Xray JSON برای ${item.ip}`}
+                        className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg border border-[#233252] text-[#CBD5E1] transition-colors hover:border-[#3B82F6] hover:text-white shrink-0"
+                      >
+                        <FileJson className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => onOpenQr(item)}

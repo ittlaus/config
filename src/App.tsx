@@ -9,6 +9,7 @@ import {
   Play,
   Radar,
   RotateCcw,
+  Shield,
   Smartphone,
   Square,
   Trash2,
@@ -26,6 +27,7 @@ import {
   truncateMiddle,
   type CountryCode,
   type RemarkFormat,
+  type ScanDiagnostics,
   type ScanHistoryEntry,
   type ScanMode,
   type ScanResultItem,
@@ -33,27 +35,41 @@ import {
   type ScorePreset,
   type TemplateProfile,
 } from './lib/vless';
+import {
+  DEFAULT_TUNNEL_SETTINGS,
+  buildXrayConfigJson,
+  parseProxyUri,
+  type TunnelSettings,
+  type UnifiedProxyConfig,
+} from './lib/xrayConfig';
 import { generateLocalPythonScript } from './lib/pythonScript';
 import { ResultsList } from './components/ResultsList';
 import { PerformanceChart } from './components/PerformanceChart';
 import { HistoryPanel } from './components/HistoryPanel';
 import { LocalRunnerPanel } from './components/LocalRunnerPanel';
 import { SniFinderPanel } from './components/SniFinderPanel';
+import { VpnPanel } from './components/VpnPanel';
 import { QrModal } from './components/QrModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import {
+  INITIAL_VPN_STATE,
   getDetectedNetworkInfo,
   isNativeAndroidScanner,
+  isNativeAndroidVpn,
+  isXrayCoreAvailable,
   type NativeScanPayload,
+  type VpnRuntimeState,
 } from './lib/nativeBridge';
 
-type ActiveTab = 'scanner' | 'sni' | 'history' | 'local';
+type ActiveTab = 'scanner' | 'vpn' | 'sni' | 'history' | 'local';
 
-const SETTINGS_STORAGE_KEY = 'cf_vless_scanner_settings_v2';
+const SETTINGS_STORAGE_KEY = 'cf_vless_scanner_settings_v3';
 const HISTORY_STORAGE_KEY = 'cf_vless_scanner_history_v1';
 const PROFILES_STORAGE_KEY = 'cf_vless_scanner_profiles_v1';
 const PINNED_STORAGE_KEY = 'cf_vless_scanner_pinned_v1';
+const VPN_CONFIGS_STORAGE_KEY = 'cf_xray_vpn_configs_v1';
+const TUNNEL_SETTINGS_STORAGE_KEY = 'cf_xray_tunnel_settings_v1';
 
 const DEFAULT_SETTINGS: ScanSettings = {
   template: DEFAULT_TEMPLATE,
@@ -70,6 +86,8 @@ const DEFAULT_SETTINGS: ScanSettings = {
   timeout: 2200,
   includeMetrics: true,
   stabilityCheck: true,
+  strictMode: true,
+  minSpeedMbps: 0,
 };
 
 interface ScanProgressState {
@@ -85,6 +103,7 @@ interface ScanProgressState {
   errorMsg: string | null;
   elapsedMs: number;
   completed: boolean;
+  diagnostics: ScanDiagnostics | null;
 }
 
 const INITIAL_PROGRESS: ScanProgressState = {
@@ -100,6 +119,7 @@ const INITIAL_PROGRESS: ScanProgressState = {
   errorMsg: null,
   elapsedMs: 0,
   completed: false,
+  diagnostics: null,
 };
 
 function loadSettings(): ScanSettings {
@@ -150,9 +170,47 @@ function loadSettings(): ScanSettings {
         typeof parsed.includeMetrics === 'boolean' ? parsed.includeMetrics : true,
       stabilityCheck:
         typeof parsed.stabilityCheck === 'boolean' ? parsed.stabilityCheck : true,
+      strictMode:
+        typeof parsed.strictMode === 'boolean' ? parsed.strictMode : true,
+      minSpeedMbps:
+        typeof parsed.minSpeedMbps === 'number' && Number.isFinite(parsed.minSpeedMbps)
+          ? Math.max(0, Math.min(50, parsed.minSpeedMbps))
+          : 0,
     };
   } catch {
     return DEFAULT_SETTINGS;
+  }
+}
+
+function loadVpnConfigs(): UnifiedProxyConfig[] {
+  try {
+    const raw = localStorage.getItem(VPN_CONFIGS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as UnifiedProxyConfig[]).slice(0, 60) : [];
+  } catch {
+    return [];
+  }
+}
+
+function loadTunnelSettings(): TunnelSettings {
+  try {
+    const raw = localStorage.getItem(TUNNEL_SETTINGS_STORAGE_KEY);
+    if (!raw) return DEFAULT_TUNNEL_SETTINGS;
+    const parsed = JSON.parse(raw) as Partial<TunnelSettings>;
+    return {
+      ...DEFAULT_TUNNEL_SETTINGS,
+      ...parsed,
+      fragment: {
+        ...DEFAULT_TUNNEL_SETTINGS.fragment,
+        ...(parsed.fragment || {}),
+      },
+      splitPackages: Array.isArray(parsed.splitPackages)
+        ? parsed.splitPackages.filter((p): p is string => typeof p === 'string')
+        : [],
+    };
+  } catch {
+    return DEFAULT_TUNNEL_SETTINGS;
   }
 }
 
@@ -195,6 +253,15 @@ export default function App() {
   const [history, setHistory] = useState<ScanHistoryEntry[]>(loadHistory);
   const [profiles, setProfiles] = useState<TemplateProfile[]>(loadProfiles);
   const [pinnedItems, setPinnedItems] = useState<ScanResultItem[]>(loadPinned);
+  const [vpnConfigs, setVpnConfigs] = useState<UnifiedProxyConfig[]>(loadVpnConfigs);
+  const [selectedVpnConfigId, setSelectedVpnConfigId] = useState<string>('');
+  const [tunnelSettings, setTunnelSettings] = useState<TunnelSettings>(loadTunnelSettings);
+  const [vpnState, setVpnState] = useState<VpnRuntimeState>(() => ({
+    ...INITIAL_VPN_STATE,
+    coreAvailable: isXrayCoreAvailable(),
+  }));
+  const [speedHistory, setSpeedHistory] = useState<{ down: number; up: number }[]>([]);
+  const [testingConfigId, setTestingConfigId] = useState<string | null>(null);
 
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [showCidrPicker, setShowCidrPicker] = useState(false);
@@ -263,6 +330,78 @@ export default function App() {
       // ignore storage quota errors
     }
   }, [pinnedItems]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(VPN_CONFIGS_STORAGE_KEY, JSON.stringify(vpnConfigs));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [vpnConfigs]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(TUNNEL_SETTINGS_STORAGE_KEY, JSON.stringify(tunnelSettings));
+      if (isNativeAndroidVpn()) {
+        window.AndroidVpn?.saveTunnelSettings?.(JSON.stringify(tunnelSettings));
+      }
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [tunnelSettings]);
+
+  useEffect(() => {
+    if (!isNativeAndroidVpn()) return;
+    window.__onNativeVpnState = (raw: string) => {
+      try {
+        const next = JSON.parse(raw) as Partial<VpnRuntimeState>;
+        setVpnState((prev) => ({ ...prev, ...next }));
+        if (next.status === 'connected') {
+          setSpeedHistory((prev) => [
+            ...prev.slice(-29),
+            { down: Number(next.downloadBps || 0), up: Number(next.uploadBps || 0) },
+          ]);
+        } else if (next.status === 'disconnected') {
+          setSpeedHistory([]);
+        }
+      } catch {
+        // ignore malformed state
+      }
+    };
+    window.__onNativeDelayResult = (raw: string) => {
+      try {
+        const res = JSON.parse(raw) as { id?: string; delayMs?: number; error?: string };
+        setTestingConfigId(null);
+        if (res.id) {
+          setVpnConfigs((prev) =>
+            prev.map((c) =>
+              c.id === res.id
+                ? {
+                    ...c,
+                    lastPingMs: typeof res.delayMs === 'number' ? res.delayMs : -1,
+                    lastCheckedAt: new Date().toISOString(),
+                  }
+                : c,
+            ),
+          );
+        }
+      } catch {
+        setTestingConfigId(null);
+      }
+    };
+    try {
+      const initial = window.AndroidVpn?.getVpnState?.();
+      if (initial) {
+        setVpnState((prev) => ({ ...prev, ...(JSON.parse(initial) as Partial<VpnRuntimeState>) }));
+      }
+    } catch {
+      // ignore
+    }
+    return () => {
+      delete window.__onNativeVpnState;
+      delete window.__onNativeDelayResult;
+    };
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -407,6 +546,7 @@ export default function App() {
           currentIp: typeof data.currentIp === 'string' ? data.currentIp : prev.currentIp,
           bestPing: typeof data.bestPing === 'number' ? data.bestPing : prev.bestPing,
           bestSpeed: typeof data.bestSpeed === 'number' ? data.bestSpeed : prev.bestSpeed,
+          diagnostics: data.diagnostics ?? prev.diagnostics,
         }));
       } else if (data.type === 'candidate' && data.item) {
         const item = data.item;
@@ -446,6 +586,7 @@ export default function App() {
           ipv6Supported,
           completed: true,
           errorMsg: null,
+          diagnostics: data.diagnostics ?? prev.diagnostics,
           statusMsg: typeof data.msg === 'string' ? data.msg : 'اسکن با موفقیت پایان یافت.',
         }));
 
@@ -515,6 +656,8 @@ export default function App() {
           timeout: settings.timeout,
           includeMetrics: settings.includeMetrics,
           stabilityCheck: settings.stabilityCheck,
+          strictMode: settings.strictMode,
+          minSpeedMbps: settings.minSpeedMbps,
         }),
       );
       return;
@@ -532,6 +675,8 @@ export default function App() {
       timeout: String(settings.timeout),
       metrics: settings.includeMetrics ? '1' : '0',
       stability: settings.stabilityCheck ? '1' : '0',
+      strict: settings.strictMode ? '1' : '0',
+      minSpeed: String(settings.minSpeedMbps || 0),
     });
     if (settings.portOverride) params.set('port', String(settings.portOverride));
     if (settings.fpOverride) params.set('fp', settings.fpOverride);
@@ -577,6 +722,7 @@ export default function App() {
           remarkFormat: settings.remarkFormat,
           timeout: String(settings.timeout),
           metrics: settings.includeMetrics ? '1' : '0',
+          strict: settings.strictMode ? '1' : '0',
         });
         if (settings.portOverride) params.set('port', String(settings.portOverride));
         if (settings.fpOverride) params.set('fp', settings.fpOverride);
@@ -719,8 +865,124 @@ export default function App() {
     [settings.country],
   );
 
+  const connectToVpnConfig = useCallback(
+    (target?: UnifiedProxyConfig, fallbackQueue?: UnifiedProxyConfig[]) => {
+      const pool = fallbackQueue && fallbackQueue.length > 0 ? fallbackQueue : vpnConfigs;
+      const chosen = target || pool.find((c) => c.id === selectedVpnConfigId) || pool[0];
+      if (!chosen) {
+        showToast('ابتدا یک کانفیگ معتبر اضافه یا اسکن کنید.');
+        return;
+      }
+      setSelectedVpnConfigId(chosen.id);
+      if (!isNativeAndroidVpn()) {
+        setActiveTab('vpn');
+        showToast('کانفیگ در تب VPN آماده شد؛ اتصال سیستمی در APK اندروید فعال است.');
+        return;
+      }
+      const ordered = [chosen, ...pool.filter((c) => c.id !== chosen.id)].slice(0, 12);
+      const payload = {
+        activeId: chosen.id,
+        activeName: chosen.name,
+        activeEndpoint: `${chosen.address}:${chosen.port}`,
+        activeProtocol: chosen.protocol,
+        configJson: buildXrayConfigJson(chosen, tunnelSettings, false),
+        failoverQueue: ordered.map((cfg) => ({
+          id: cfg.id,
+          name: cfg.name,
+          endpoint: `${cfg.address}:${cfg.port}`,
+          protocol: cfg.protocol,
+          configJson: buildXrayConfigJson(cfg, tunnelSettings, false),
+        })),
+        settings: tunnelSettings,
+      };
+      const ok = window.AndroidVpn?.startVpn?.(JSON.stringify(payload));
+      if (ok) {
+        showToast(`درخواست اتصال به ${chosen.name} ارسال شد.`);
+        setActiveTab('vpn');
+      } else {
+        showToast('شروع سرویس VPN ناموفق بود. بررسی کنید libv2ray.aar داخل APK باشد.');
+      }
+    },
+    [selectedVpnConfigId, showToast, tunnelSettings, vpnConfigs],
+  );
+
+  const handleConnectFromScanItem = useCallback(
+    (item: ScanResultItem) => {
+      const parsed = parseProxyUri(item.config, 'scanner');
+      if (!parsed.ok) {
+        showToast(parsed.error);
+        return;
+      }
+      const enriched: UnifiedProxyConfig = {
+        ...parsed.data,
+        lastPingMs: Math.round(item.ping),
+        lastWsOk: item.wsOk,
+        lastSpeedMbps: item.speed,
+        lastColo: item.colo,
+        lastCountry: item.country,
+        lastCheckedAt: item.testedAt || new Date().toISOString(),
+      };
+      const nextQueue = [
+        enriched,
+        ...results
+          .filter((r) => r.ip !== item.ip)
+          .map((r): UnifiedProxyConfig | null => {
+            const p = parseProxyUri(r.config, 'scanner');
+            return p.ok ? { ...p.data, lastPingMs: Math.round(r.ping), lastWsOk: r.wsOk } : null;
+          })
+          .filter((x): x is UnifiedProxyConfig => x !== null),
+      ];
+      setVpnConfigs((prev) => {
+        const filtered = prev.filter((c) => c.rawUri !== enriched.rawUri);
+        return [enriched, ...filtered].slice(0, 60);
+      });
+      connectToVpnConfig(enriched, nextQueue);
+    },
+    [connectToVpnConfig, results, showToast],
+  );
+
+  const handleExportXrayJson = useCallback(
+    (item: ScanResultItem) => {
+      const parsed = parseProxyUri(item.config, 'scanner');
+      if (!parsed.ok) {
+        showToast(parsed.error);
+        return;
+      }
+      const json = buildXrayConfigJson(parsed.data, tunnelSettings, true);
+      const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `xray-${item.ip.replace(/[:.]/g, '-')}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      showToast('فایل Xray JSON شامل Fragment ذخیره شد.');
+    },
+    [showToast, tunnelSettings],
+  );
+
+  const handleTestVpnConfigDelay = useCallback(
+    (cfg: UnifiedProxyConfig) => {
+      if (isNativeAndroidVpn() && window.AndroidVpn?.testConfigDelay) {
+        setTestingConfigId(cfg.id);
+        window.AndroidVpn.testConfigDelay(
+          cfg.id,
+          buildXrayConfigJson(cfg, tunnelSettings, false),
+          tunnelSettings.testUrl,
+        );
+        showToast(`تست پینگ واقعی Xray روی ${cfg.name} شروع شد...`);
+        return;
+      }
+      showToast('تست پینگ واقعی Xray-core (generate_204) روی APK اندروید اجرا می‌شود.');
+    },
+    [showToast, tunnelSettings],
+  );
+
   const navItems: { id: ActiveTab; label: string; icon: typeof Radar }[] = [
     { id: 'scanner', label: 'اسکنر', icon: Radar },
+    { id: 'vpn', label: vpnState.status === 'connected' ? 'VPN · متصل' : 'VPN', icon: Shield },
     { id: 'sni', label: 'موتور SNI', icon: Globe },
     {
       id: 'history',
@@ -1220,7 +1482,43 @@ export default function App() {
 
                     <div className="space-y-2.5">
                       <label className="flex min-h-[34px] cursor-pointer items-center justify-between gap-3 text-xs text-[#CBD5E1]">
-                        <span>تست ثبات و Jitter (۲ پروب اضافی روی برترها)</span>
+                        <span>حالت سخت‌گیرانه (تأیید واقعی WebSocket 101 و TLS)</span>
+                        <input
+                          type="checkbox"
+                          checked={settings.strictMode}
+                          onChange={(e) =>
+                            setSettings((prev) => ({
+                              ...prev,
+                              strictMode: e.target.checked,
+                            }))
+                          }
+                          className="h-4 w-4 rounded border-[#233252] accent-[#10B981]"
+                        />
+                      </label>
+
+                      <div className="flex items-center justify-between gap-3 text-xs text-[#CBD5E1]">
+                        <span>حداقل سرعت قابل قبول (Mbps)</span>
+                        <select
+                          value={settings.minSpeedMbps}
+                          onChange={(e) =>
+                            setSettings((prev) => ({
+                              ...prev,
+                              minSpeedMbps: Number(e.target.value) || 0,
+                            }))
+                          }
+                          className="min-h-[34px] rounded-lg border border-[#233252] bg-[#0B1222] px-2.5 py-1 font-mono text-xs text-white outline-none focus:border-[#3B82F6]"
+                          dir="ltr"
+                        >
+                          <option value={0}>بدون محدودیت</option>
+                          <option value={0.5}>0.5 Mbps</option>
+                          <option value={1}>1 Mbps</option>
+                          <option value={2}>2 Mbps</option>
+                          <option value={5}>5 Mbps</option>
+                        </select>
+                      </div>
+
+                      <label className="flex min-h-[34px] cursor-pointer items-center justify-between gap-3 text-xs text-[#CBD5E1]">
+                        <span>تست ثبات و Jitter (۳ پروب اضافی روی برترها)</span>
                         <input
                           type="checkbox"
                           checked={settings.stabilityCheck}
@@ -1487,6 +1785,42 @@ export default function App() {
                       </span>
                     </p>
                   )}
+
+                  {progress.diagnostics && (
+                    <div className="mt-3 flex flex-wrap items-center gap-x-2.5 gap-y-1 border-t border-[#1E2B45] pt-3 text-[11px] text-[#94A3B8] tabular-nums">
+                      <span>
+                        تأییدشده: <strong className="font-mono text-[#34D399]">{progress.diagnostics.passed}</strong>
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>
+                        رد WS: <strong className="font-mono text-[#F59E0B]">{progress.diagnostics.wsRejected}</strong>
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>
+                        خطای TLS: <strong className="font-mono text-[#F87171]">{progress.diagnostics.tlsFailed}</strong>
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>
+                        خطای کلودفلر: <strong className="font-mono text-[#F87171]">{progress.diagnostics.cfError}</strong>
+                      </span>
+                      {progress.diagnostics.highLoss > 0 && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            افت بسته: <strong className="font-mono text-[#F59E0B]">{progress.diagnostics.highLoss}</strong>
+                          </span>
+                        </>
+                      )}
+                      {progress.diagnostics.lowSpeed > 0 && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            سرعت کم: <strong className="font-mono text-[#94A3B8]">{progress.diagnostics.lowSpeed}</strong>
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  )}
                 </section>
               )}
 
@@ -1514,9 +1848,56 @@ export default function App() {
                 onNotify={showToast}
                 onOpenQr={(item) => setQrItem(item)}
                 onOpenLocalRunner={() => setActiveTab('local')}
+                onConnectConfig={handleConnectFromScanItem}
+                onExportXrayJson={handleExportXrayJson}
               />
             </div>
           </div>
+        )}
+
+        {activeTab === 'vpn' && (
+          <VpnPanel
+            configs={vpnConfigs}
+            selectedConfigId={selectedVpnConfigId}
+            tunnelSettings={tunnelSettings}
+            vpnState={vpnState}
+            speedHistory={speedHistory}
+            testingConfigId={testingConfigId}
+            onSelectConfig={setSelectedVpnConfigId}
+            onAddConfigs={(items) => {
+              setVpnConfigs((prev) => [...items, ...prev].slice(0, 60));
+              if (items[0]) setSelectedVpnConfigId(items[0].id);
+            }}
+            onRemoveConfig={(id) => {
+              setVpnConfigs((prev) => prev.filter((c) => c.id !== id));
+              if (selectedVpnConfigId === id) setSelectedVpnConfigId('');
+            }}
+            onClearConfigs={() => {
+              setVpnConfigs([]);
+              setSelectedVpnConfigId('');
+              showToast('لیست کانفیگ‌های VPN پاک شد.');
+            }}
+            onUpdateTunnelSettings={setTunnelSettings}
+            onConnect={(cfg) => connectToVpnConfig(cfg)}
+            onConnectFastest={() => {
+              const sorted = [...vpnConfigs].sort((a, b) => {
+                const pa = typeof a.lastPingMs === 'number' && a.lastPingMs > 0 ? a.lastPingMs : 99999;
+                const pb = typeof b.lastPingMs === 'number' && b.lastPingMs > 0 ? b.lastPingMs : 99999;
+                return pa - pb;
+              });
+              connectToVpnConfig(sorted[0], sorted);
+            }}
+            onDisconnect={() => {
+              if (isNativeAndroidVpn()) {
+                window.AndroidVpn?.stopVpn?.();
+                showToast('درخواست قطع اتصال ارسال شد.');
+              }
+            }}
+            onTestDelay={handleTestVpnConfigDelay}
+            onCopy={copyText}
+            onNotify={showToast}
+            onOpenLocalRunner={() => setActiveTab('local')}
+          />
         )}
 
         {activeTab === 'sni' && (
@@ -1591,7 +1972,7 @@ export default function App() {
         aria-label="ناوبری موبایل"
         className="fixed inset-x-0 bottom-0 z-30 border-t border-[#1E2B45] bg-[#0B1120]/95 backdrop-blur-md md:hidden pb-safe"
       >
-        <div className="grid h-14 grid-cols-4 items-center">
+        <div className="grid h-14 grid-cols-5 items-center">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;

@@ -21,6 +21,7 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URLDecoder
 import java.net.URLEncoder
+import android.util.Base64
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.text.SimpleDateFormat
@@ -95,13 +96,18 @@ object ScannerEngine {
     private val CF_IPV4_SET = CF_IPV4_CIDRS.toSet()
     private val CF_IPV6_SET = CF_IPV6_CIDRS.toSet()
 
+    private val CF_ERROR_STATUSES = setOf(403, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 527, 530)
+
     data class ParsedTemplate(
         val uuid: String,
         val port: Int,
         val query: String,
         val remark: String,
         val sni: String,
-        val host: String
+        val host: String,
+        val path: String = "/",
+        val type: String = "ws",
+        val security: String = "tls"
     )
 
     data class LatencyResult(
@@ -109,7 +115,14 @@ object ScannerEngine {
         val pingMs: Double,
         val family: Int,
         val colo: String = "",
-        val status: Int = 0
+        val status: Int = 0,
+        val wsOk: Boolean = false
+    )
+
+    data class ProbeOutcome(
+        val ok: Boolean,
+        val reason: String = "tls_failed",
+        val result: LatencyResult? = null
     )
 
     data class StabilityResult(val avgPing: Double, val jitter: Double, val loss: Int)
@@ -125,7 +138,10 @@ object ScannerEngine {
         val score: Double,
         val colo: String,
         val config: String,
-        val testedAt: String
+        val testedAt: String,
+        val wsOk: Boolean = false,
+        val wsStatus: Int = 0,
+        val verified: Boolean = false
     ) {
         fun toJson(): JSONObject = JSONObject().apply {
             put("ip", ip)
@@ -137,6 +153,9 @@ object ScannerEngine {
             put("speed", speed)
             put("score", score)
             put("colo", colo)
+            put("wsOk", wsOk)
+            put("wsStatus", wsStatus)
+            put("verified", verified)
             put("config", config)
             put("testedAt", testedAt)
         }
@@ -214,30 +233,45 @@ object ScannerEngine {
         } catch (_: Exception) {
             rawRemark
         }
+        val rawPath = (uri.getQueryParameter("path") ?: "/").trim().replace("\r", "").replace("\n", "")
+        val cleanPath = if (rawPath.startsWith("/")) rawPath else "/$rawPath"
+        val type = (uri.getQueryParameter("type") ?: "ws").lowercase(Locale.US)
+        val security = (uri.getQueryParameter("security") ?: "tls").lowercase(Locale.US)
         return ParsedTemplate(
             uuid = uri.userInfo ?: "",
             port = port,
             query = uri.encodedQuery ?: "",
             remark = decodedRemark,
             sni = sni,
-            host = host
+            host = host,
+            path = cleanPath,
+            type = type,
+            security = security
         )
     }
 
-    private fun applyQueryOverrides(rawQuery: String, fpOverride: String): String {
-        val cleanFp = fpOverride.trim().lowercase(Locale.US)
-        if (cleanFp.isEmpty() || cleanFp !in ALLOWED_FPS) return rawQuery
+    private fun applyQueryOverrides(rawQuery: String, fpOverride: String, ensureWsAlpn: Boolean = true): String {
         val parts = if (rawQuery.isBlank()) mutableListOf() else rawQuery.split("&").filter { it.isNotEmpty() }.toMutableList()
-        var found = false
-        for (i in parts.indices) {
-            val key = parts[i].substringBefore("=")
-            if (key == "fp") {
-                parts[i] = "fp=${URLEncoder.encode(cleanFp, "UTF-8")}"
-                found = true
-                break
+        val cleanFp = fpOverride.trim().lowercase(Locale.US)
+        if (cleanFp.isNotEmpty() && cleanFp in ALLOWED_FPS) {
+            var found = false
+            for (i in parts.indices) {
+                if (parts[i].substringBefore("=") == "fp") {
+                    parts[i] = "fp=${URLEncoder.encode(cleanFp, "UTF-8")}"
+                    found = true
+                    break
+                }
+            }
+            if (!found) parts.add("fp=${URLEncoder.encode(cleanFp, "UTF-8")}")
+        }
+        if (ensureWsAlpn) {
+            val hasAlpn = parts.any { it.substringBefore("=") == "alpn" }
+            val isWs = parts.none { it.startsWith("type=") } || parts.any { it.equals("type=ws", ignoreCase = true) }
+            val isTls = parts.none { it.startsWith("security=") } || parts.any { it.equals("security=tls", ignoreCase = true) }
+            if (!hasAlpn && isWs && isTls) {
+                parts.add("alpn=http%2F1.1")
             }
         }
-        if (!found) parts.add("fp=${URLEncoder.encode(cleanFp, "UTF-8")}")
         return parts.joinToString("&")
     }
 
@@ -408,20 +442,105 @@ object ScannerEngine {
         null
     }
 
+    private suspend fun probeStrictWsOrTls(
+        sslContext: SSLContext,
+        ip: String,
+        port: Int,
+        tpl: ParsedTemplate,
+        timeoutMs: Int,
+        strictMode: Boolean
+    ): ProbeOutcome = withContext(Dispatchers.IO) {
+        val family = if (ip.contains(":")) 6 else 4
+        val isWs = tpl.type == "ws"
+        var rawSocket: Socket? = null
+        var sslSocket: SSLSocket? = null
+        var secured = false
+        try {
+            val startNs = System.nanoTime()
+            val s = Socket()
+            rawSocket = s
+            s.connect(InetSocketAddress(InetAddress.getByName(ip), port), timeoutMs)
+            s.soTimeout = timeoutMs
+
+            val tls = sslContext.socketFactory.createSocket(s, tpl.sni, port, true) as SSLSocket
+            sslSocket = tls
+            val params = tls.sslParameters
+            if (tpl.sni.any { it.isLetter() }) {
+                params.serverNames = listOf(SNIHostName(tpl.sni))
+            }
+            if (isWs) {
+                params.applicationProtocols = arrayOf("http/1.1")
+            }
+            tls.sslParameters = params
+            tls.startHandshake()
+            secured = true
+
+            val tlsMs = (System.nanoTime() - startNs) / 1_000_000.0
+            val req = if (isWs) {
+                val keyBytes = ByteArray(16)
+                SecureRandom().nextBytes(keyBytes)
+                val wsKey = Base64.encodeToString(keyBytes, Base64.NO_WRAP)
+                "GET ${tpl.path} HTTP/1.1\r\n" +
+                    "Host: ${tpl.host}\r\n" +
+                    "Upgrade: websocket\r\n" +
+                    "Connection: Upgrade\r\n" +
+                    "Sec-WebSocket-Key: $wsKey\r\n" +
+                    "Sec-WebSocket-Version: 13\r\n" +
+                    "User-Agent: Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36\r\n\r\n"
+            } else {
+                "HEAD / HTTP/1.1\r\nHost: ${tpl.host}\r\nConnection: close\r\nUser-Agent: Mozilla/5.0\r\n\r\n"
+            }
+            tls.outputStream.write(req.toByteArray(Charsets.US_ASCII))
+            tls.outputStream.flush()
+
+            val buf = ByteArray(2048)
+            val read = tls.inputStream.read(buf)
+            if (read <= 0) {
+                return@withContext ProbeOutcome(false, "ws_rejected")
+            }
+            val resp = String(buf, 0, read, Charsets.US_ASCII)
+            val status = HTTP_STATUS_RE.find(resp)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                ?: return@withContext ProbeOutcome(false, "ws_rejected")
+            val colo = CF_RAY_RE.find(resp)?.groupValues?.getOrNull(1)?.uppercase(Locale.US) ?: ""
+            val isCfErr = status in CF_ERROR_STATUSES || resp.contains("error code: 10", ignoreCase = true)
+            val wsOk = isWs && status == 101 && resp.contains("upgrade: websocket", ignoreCase = true)
+            val rttMs = (System.nanoTime() - startNs) / 1_000_000.0
+
+            if (strictMode) {
+                if (isCfErr) return@withContext ProbeOutcome(false, "cf_error")
+                if (isWs && !wsOk) return@withContext ProbeOutcome(false, "ws_rejected")
+            } else if (isCfErr && status >= 520) {
+                return@withContext ProbeOutcome(false, "cf_error")
+            }
+            val measured = if (isWs) minOf(rttMs, tlsMs * 2.5) else tlsMs
+            return@withContext ProbeOutcome(
+                true,
+                "ok",
+                LatencyResult(ip, (measured * 10.0).roundToInt() / 10.0, family, colo, status, wsOk)
+            )
+        } catch (_: Exception) {
+            return@withContext ProbeOutcome(false, if (secured) "ws_rejected" else "tls_failed")
+        } finally {
+            try { sslSocket?.close() } catch (_: Exception) {}
+            try { rawSocket?.close() } catch (_: Exception) {}
+        }
+    }
+
     private suspend fun measureStability(
         sslContext: SSLContext,
         ip: String,
         port: Int,
-        sni: String,
-        host: String,
+        tpl: ParsedTemplate,
         timeoutMs: Int,
+        strictMode: Boolean,
         initialPing: Double
     ): StabilityResult {
         val pings = mutableListOf(initialPing)
         var fails = 0
-        repeat(2) {
-            val res = testIpLatency(sslContext, ip, port, sni, host, timeoutMs)
-            if (res != null) pings.add(res.pingMs) else fails++
+        val extra = if (strictMode) 3 else 2
+        repeat(extra) {
+            val out = probeStrictWsOrTls(sslContext, ip, port, tpl, timeoutMs, strictMode)
+            if (out.ok && out.result != null) pings.add(out.result.pingMs) else fails++
         }
         val avg = (pings.average() * 10.0).roundToInt() / 10.0
         val jitter = if (pings.size > 1) {
@@ -430,7 +549,7 @@ object ScannerEngine {
         } else {
             0.0
         }
-        val loss = ((fails * 100.0) / 3.0).roundToInt()
+        val loss = ((fails * 100.0) / (extra + 1).toDouble()).roundToInt()
         return StabilityResult(avg, jitter, loss)
     }
 
@@ -525,13 +644,18 @@ object ScannerEngine {
             val preset = params.optString("preset", "balanced")
             val timeoutMs = params.optInt("timeout", 2200).coerceIn(1000, 4000)
             val stabilityCheck = params.optBoolean("stabilityCheck", true)
+            val strictMode = params.optBoolean("strictMode", true)
 
             val sslContext = createProbeSslContext()
-            val first = testIpLatency(sslContext, ip, effectivePort, tpl.sni, tpl.host, timeoutMs)
-                ?: return@withContext JSONObject().put("type", "probeResult").put("ok", false).put("msg", "آیپی پاسخ نداد یا TLS برقرار نشد.")
+            val firstOut = probeStrictWsOrTls(sslContext, ip, effectivePort, tpl, timeoutMs, strictMode)
+            val first = firstOut.result
+                ?: return@withContext JSONObject()
+                    .put("type", "probeResult")
+                    .put("ok", false)
+                    .put("msg", if (firstOut.reason == "ws_rejected") "هندشیک WebSocket (101) رد شد." else "آیپی پاسخ نداد یا TLS برقرار نشد.")
 
             val stability = if (stabilityCheck) {
-                measureStability(sslContext, ip, effectivePort, tpl.sni, tpl.host, timeoutMs, first.pingMs)
+                measureStability(sslContext, ip, effectivePort, tpl, timeoutMs, strictMode, first.pingMs)
             } else {
                 StabilityResult(first.pingMs, 0.0, 0)
             }
@@ -551,7 +675,10 @@ object ScannerEngine {
                     tpl, effectivePort, effectiveQuery, ip, stability.avgPing, stability.jitter,
                     stability.loss, mbps, remarkFormat != "plain", remarkFormat
                 ),
-                testedAt = nowIsoUtc()
+                testedAt = nowIsoUtc(),
+                wsOk = first.wsOk,
+                wsStatus = first.status,
+                verified = strictMode && (tpl.type != "ws" || first.wsOk) && stability.loss <= 34
             )
             JSONObject().put("type", "probeResult").put("ok", true).put("item", item.toJson())
         } catch (ce: CancellationException) {
@@ -634,6 +761,8 @@ object ScannerEngine {
             val portOverride = params.optInt("portOverride", 0)
             val fpOverride = params.optString("fpOverride", "")
             val stabilityCheck = params.optBoolean("stabilityCheck", true)
+            val strictMode = params.optBoolean("strictMode", true)
+            val minSpeedMbps = params.optDouble("minSpeedMbps", 0.0).coerceIn(0.0, 50.0)
 
             val selectedV4 = mutableListOf<String>()
             val selectedV6 = mutableListOf<String>()
@@ -689,20 +818,36 @@ object ScannerEngine {
                 JSONObject()
                     .put("type", "status")
                     .put("phase", "stage1")
-                    .put("msg", "مرحله ۱ از ۲: تست پینگ و TLS روی پورت $effectivePort برای ${candidates.size} آیپی...")
+                    .put("msg", "مرحله ۱ از ۲: تست سخت‌گیرانه TLS + WebSocket روی پورت $effectivePort برای ${candidates.size} آیپی...")
             )
 
             val doneCount = AtomicInteger(0)
             val aliveCount = AtomicInteger(0)
+            val tlsFailed = AtomicInteger(0)
+            val wsRejected = AtomicInteger(0)
+            val cfError = AtomicInteger(0)
+            val highLoss = AtomicInteger(0)
+            val lowSpeed = AtomicInteger(0)
+            val passedCount = AtomicInteger(0)
             val bestPingBits = java.util.concurrent.atomic.AtomicLong(java.lang.Double.doubleToLongBits(99999.0))
             val alive = java.util.Collections.synchronizedList(mutableListOf<LatencyResult>())
+
+            fun buildDiag(): JSONObject = JSONObject()
+                .put("total", candidates.size)
+                .put("tlsFailed", tlsFailed.get())
+                .put("wsRejected", wsRejected.get())
+                .put("cfError", cfError.get())
+                .put("highLoss", highLoss.get())
+                .put("lowSpeed", lowSpeed.get())
+                .put("passed", passedCount.get())
 
             candidates.map { ip ->
                 async {
                     sem.withPermit {
-                        val res = testIpLatency(sslContext, ip, effectivePort, tpl.sni, tpl.host, timeoutMs)
+                        val out = probeStrictWsOrTls(sslContext, ip, effectivePort, tpl, timeoutMs, strictMode)
+                        val res = out.result
                         val d = doneCount.incrementAndGet()
-                        val a = if (res != null) {
+                        val a = if (out.ok && res != null) {
                             alive.add(res)
                             while (true) {
                                 val prevBits = bestPingBits.get()
@@ -712,6 +857,11 @@ object ScannerEngine {
                             }
                             aliveCount.incrementAndGet()
                         } else {
+                            when (out.reason) {
+                                "ws_rejected" -> wsRejected.incrementAndGet()
+                                "cf_error" -> cfError.incrementAndGet()
+                                else -> tlsFailed.incrementAndGet()
+                            }
                             aliveCount.get()
                         }
                         if (d % 5 == 0 || d == candidates.size) {
@@ -725,6 +875,7 @@ object ScannerEngine {
                                     .put("alive", a)
                                     .put("bestPing", if (bp < 99990.0) bp else 0.0)
                                     .put("currentIp", ip)
+                                    .put("diagnostics", buildDiag())
                             )
                         }
                     }
@@ -735,10 +886,11 @@ object ScannerEngine {
                 emit(
                     JSONObject()
                         .put("type", "done")
-                        .put("msg", "هیچ آیپی سالمی پیدا نشد. پورت یا حالت IPv4 را امتحان کنید.")
+                        .put("msg", "هیچ آیپی از تست واقعی WebSocket (101) / TLS عبور نکرد. لینک قالب یا پورت را بررسی کنید.")
                         .put("totalScanned", candidates.size)
                         .put("aliveCount", 0)
                         .put("elapsedMs", (System.nanoTime() - startedNs) / 1_000_000L)
+                        .put("diagnostics", buildDiag())
                         .put("results", JSONArray())
                 )
                 return@coroutineScope
@@ -751,7 +903,7 @@ object ScannerEngine {
                 JSONObject()
                     .put("type", "status")
                     .put("phase", "stage2")
-                    .put("msg", "مرحله ۲ از ۲: تست سرعت دانلود و پایداری روی ${speedCandidates.size} آیپی برتر...")
+                    .put("msg", "مرحله ۲ از ۲: تست سرعت دانلود و پایداری روی ${speedCandidates.size} آیپی تأییدشده...")
             )
 
             val scored = mutableListOf<ScoredResult>()
@@ -769,13 +921,22 @@ object ScannerEngine {
                         .put("bestPing", bestPing)
                         .put("bestSpeed", bestSpeed)
                         .put("currentIp", cand.ip)
+                        .put("diagnostics", buildDiag())
                 )
                 val stability = if (stabilityCheck) {
-                    measureStability(sslContext, cand.ip, effectivePort, tpl.sni, tpl.host, timeoutMs, cand.pingMs)
+                    measureStability(sslContext, cand.ip, effectivePort, tpl, timeoutMs, strictMode, cand.pingMs)
                 } else {
                     StabilityResult(cand.pingMs, 0.0, 0)
                 }
+                if (strictMode && stability.loss > 34) {
+                    highLoss.incrementAndGet()
+                    continue
+                }
                 val mbps = testIpSpeed(sslContext, cand.ip, effectivePort)
+                if (strictMode && minSpeedMbps > 0.0 && mbps < minSpeedMbps) {
+                    lowSpeed.incrementAndGet()
+                    continue
+                }
                 if (mbps > bestSpeed) bestSpeed = mbps
                 if (stability.avgPing < bestPing) bestPing = stability.avgPing
                 val score = calculateScore(stability.avgPing, mbps, stability.jitter, stability.loss, preset)
@@ -793,9 +954,13 @@ object ScannerEngine {
                         tpl, effectivePort, effectiveQuery, cand.ip, stability.avgPing,
                         stability.jitter, stability.loss, mbps, includeMetrics, remarkFormat
                     ),
-                    testedAt = nowIsoUtc()
+                    testedAt = nowIsoUtc(),
+                    wsOk = cand.wsOk,
+                    wsStatus = cand.status,
+                    verified = strictMode && (tpl.type != "ws" || cand.wsOk) && stability.loss <= 34
                 )
                 scored.add(item)
+                passedCount.incrementAndGet()
                 emit(JSONObject().put("type", "candidate").put("item", item.toJson()))
                 emit(
                     JSONObject()
@@ -806,6 +971,7 @@ object ScannerEngine {
                         .put("alive", alive.size)
                         .put("bestPing", bestPing)
                         .put("bestSpeed", bestSpeed)
+                        .put("diagnostics", buildDiag())
                 )
             }
 
@@ -816,11 +982,12 @@ object ScannerEngine {
             emit(
                 JSONObject()
                     .put("type", "done")
-                    .put("msg", "اسکن تمام شد. ${best.size} کانفیگ برتر آماده کپی و ایمپورت هستند.")
+                    .put("msg", "اسکن تمام شد. ${best.size} آیپی تأییدشده واقعی آماده اتصال با VPN داخلی و v2rayNG هستند.")
                     .put("totalScanned", candidates.size)
                     .put("aliveCount", alive.size)
                     .put("elapsedMs", (System.nanoTime() - startedNs) / 1_000_000L)
                     .put("ipv6Supported", ipv6Supported ?: JSONObject.NULL)
+                    .put("diagnostics", buildDiag())
                     .put("results", arr)
             )
         } catch (ce: CancellationException) {

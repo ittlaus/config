@@ -26,6 +26,32 @@ jobs:
         with:
           gradle-version: "8.7"
 
+      - name: Download Xray-core (libv2ray.aar) and Iran geoip/geosite assets
+        run: |
+          set -euo pipefail
+          mkdir -p android/app/libs android/app/src/main/assets
+          # Fetch latest official libv2ray.aar from 2dust/AndroidLibXrayLite
+          AAR_URL="$(curl -fsSL https://api.github.com/repos/2dust/AndroidLibXrayLite/releases/latest | grep -oE 'https://[^"]+libv2ray\.aar' | head -n 1 || true)"
+          if [ -n "$AAR_URL" ]; then
+            echo "Downloading $AAR_URL"
+            curl -fsSL -L -o android/app/libs/libv2ray.aar "$AAR_URL"
+            ls -lh android/app/libs/libv2ray.aar
+          else
+            echo "::warning::Could not resolve latest libv2ray.aar URL; continuing without Xray AAR."
+          fi
+          # Fetch latest Iran-inclusive geoip.dat and geosite.dat for direct Iran bypass routing
+          curl -fsSL -L -o android/app/src/main/assets/geoip.dat \
+            "https://github.com/Chocolate4U/Iran-v2ray-rules/releases/latest/download/geoip.dat" \
+            || curl -fsSL -L -o android/app/src/main/assets/geoip.dat \
+            "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat" \
+            || echo "::warning::geoip.dat download skipped"
+          curl -fsSL -L -o android/app/src/main/assets/geosite.dat \
+            "https://github.com/Chocolate4U/Iran-v2ray-rules/releases/latest/download/geosite.dat" \
+            || curl -fsSL -L -o android/app/src/main/assets/geosite.dat \
+            "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat" \
+            || echo "::warning::geosite.dat download skipped"
+          ls -lh android/app/src/main/assets/
+
       - name: Decode release keystore (optional)
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -74,7 +100,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: Cloudflare Scanner v2.1.0 (com.fazel.rezazadeh)
+          name: Cloudflare Scanner & Xray VPN v2.2.0 (com.fazel.rezazadeh)
           prerelease: false
           make_latest: true
           files: |

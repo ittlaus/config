@@ -5,7 +5,7 @@ import tls from 'node:tls';
 import path from 'node:path';
 import fs from 'node:fs';
 import { performance } from 'node:perf_hooks';
-import { randomInt } from 'node:crypto';
+import { randomBytes, randomInt } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import type { Request, Response } from 'express';
 
@@ -329,6 +329,8 @@ let activeSniScans = 0;
 type ScorePreset = 'balanced' | 'ping' | 'speed';
 type RemarkFormat = 'detailed' | 'compact' | 'plain';
 
+type FailReason = 'tls_failed' | 'ws_rejected' | 'cf_error' | 'timeout';
+
 interface ParsedTemplate {
   uuid: string;
   port: number;
@@ -336,6 +338,11 @@ interface ParsedTemplate {
   remark: string;
   sni: string;
   host: string;
+  path: string;
+  type: string;
+  security: string;
+  allowInsecure: boolean;
+  alpn: string;
 }
 
 interface LatencyResult {
@@ -344,6 +351,27 @@ interface LatencyResult {
   family: 4 | 6;
   colo?: string;
   country?: string;
+  wsOk?: boolean;
+  wsStatus?: number | null;
+  httpStatus?: number | null;
+  tlsVersion?: string;
+  alpn?: string;
+}
+
+interface ProbeOutcome {
+  ok: boolean;
+  reason?: FailReason;
+  result?: LatencyResult;
+}
+
+interface ScanDiagnostics {
+  total: number;
+  tlsFailed: number;
+  wsRejected: number;
+  cfError: number;
+  highLoss: number;
+  lowSpeed: number;
+  passed: number;
 }
 
 interface ScoredResult {
@@ -357,6 +385,12 @@ interface ScoredResult {
   score: number;
   colo?: string;
   country?: string;
+  wsOk?: boolean;
+  wsStatus?: number | null;
+  httpStatus?: number | null;
+  tlsVersion?: string;
+  alpn?: string;
+  verified?: boolean;
   config: string;
   testedAt: string;
 }
@@ -434,6 +468,15 @@ function parseVlessTemplate(rawUrl: string): ParsedTemplate {
 
   const rawQuery = parsed.search.startsWith('?') ? parsed.search.slice(1) : parsed.search;
   const rawFragment = parsed.hash.startsWith('#') ? parsed.hash.slice(1) : parsed.hash;
+  const rawPath = (parsed.searchParams.get('path') || '/').trim();
+  const safePath = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
+  const cleanPath = safePath.replace(/[\r\n]/g, '');
+  const type = (parsed.searchParams.get('type') || 'ws').toLowerCase();
+  const security = (parsed.searchParams.get('security') || 'tls').toLowerCase();
+  const allowInsecure =
+    parsed.searchParams.get('allowInsecure') === '1' ||
+    parsed.searchParams.get('insecure') === '1';
+  const alpn = (parsed.searchParams.get('alpn') || '').trim();
 
   return {
     uuid: decodeURIComponent(parsed.username || ''),
@@ -442,6 +485,11 @@ function parseVlessTemplate(rawUrl: string): ParsedTemplate {
     remark: decodePlus(rawFragment || 'CF-Config'),
     sni,
     host,
+    path: cleanPath,
+    type,
+    security,
+    allowInsecure,
+    alpn,
   };
 }
 
@@ -654,10 +702,22 @@ function generateRandomIps(cidrs: readonly string[], count: number, family: 4 | 
   return Array.from(ips);
 }
 
-function applyQueryOverrides(rawQuery: string, fpOverride: string): string {
-  if (!fpOverride || !ALLOWED_FPS.has(fpOverride)) return rawQuery;
+function applyQueryOverrides(
+  rawQuery: string,
+  fpOverride: string,
+  ensureWsAlpn = false,
+): string {
   const params = new URLSearchParams(rawQuery);
-  params.set('fp', fpOverride);
+  if (fpOverride && ALLOWED_FPS.has(fpOverride)) {
+    params.set('fp', fpOverride);
+  }
+  if (ensureWsAlpn) {
+    const t = (params.get('type') || 'ws').toLowerCase();
+    const s = (params.get('security') || 'tls').toLowerCase();
+    if (t === 'ws' && s === 'tls' && !params.get('alpn')) {
+      params.set('alpn', 'http/1.1');
+    }
+  }
   return params.toString();
 }
 
@@ -799,6 +859,164 @@ function testIpLatency(
     });
 
     socket.once('error', () => done(null, socket));
+  });
+}
+
+const CF_ERROR_STATUSES = new Set([403, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 527, 530]);
+const CF_ERROR_BODY_RE = /error code:\s*(1000|1001|1006|1010|1015|1016|1020|1033|1034)|cf-error/i;
+
+function probeStrictWsOrTls(
+  ip: string,
+  port: number,
+  tpl: ParsedTemplate,
+  timeoutMs: number,
+  strictMode: boolean,
+  signal: AbortSignal,
+): Promise<ProbeOutcome> {
+  if (signal.aborted) return Promise.resolve({ ok: false, reason: 'timeout' });
+  const family: 4 | 6 = ip.includes(':') ? 6 : 4;
+  const isWs = tpl.type === 'ws';
+  const alpnProtocols = isWs ? ['http/1.1'] : tpl.type === 'grpc' ? ['h2'] : ['h2', 'http/1.1'];
+  const wsKey = randomBytes(16).toString('base64');
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let secured = false;
+    let responseBuf = '';
+    const start = performance.now();
+    let tlsMs = 0;
+    let tlsVersion = '';
+    let negotiatedAlpn = '';
+
+    const cleanup = (socket?: tls.TLSSocket) => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      signal.removeEventListener('abort', onAbort);
+      if (socket && !socket.destroyed) socket.destroy();
+    };
+
+    const done = (outcome: ProbeOutcome, socket?: tls.TLSSocket) => {
+      if (settled) return;
+      settled = true;
+      cleanup(socket);
+      resolve(outcome);
+    };
+
+    const onAbort = () => done({ ok: false, reason: 'timeout' }, socket);
+
+    const rawSocket = net.connect({ host: ip, port, family });
+    const socket = tls.connect({
+      socket: rawSocket,
+      servername: tpl.sni,
+      rejectUnauthorized: strictMode ? !tpl.allowInsecure : false,
+      minVersion: 'TLSv1.2',
+      ALPNProtocols: alpnProtocols,
+    });
+
+    rawSocket.once('error', () => done({ ok: false, reason: 'tls_failed' }, socket));
+    signal.addEventListener('abort', onAbort, { once: true });
+
+    timer = setTimeout(() => {
+      done({ ok: false, reason: secured ? 'ws_rejected' : 'timeout' }, socket);
+    }, timeoutMs);
+
+    socket.once('secureConnect', () => {
+      if (settled || signal.aborted) {
+        done({ ok: false, reason: 'timeout' }, socket);
+        return;
+      }
+      secured = true;
+      tlsMs = performance.now() - start;
+      tlsVersion = socket.getProtocol() || '';
+      negotiatedAlpn = typeof socket.alpnProtocol === 'string' ? socket.alpnProtocol : '';
+
+      if (isWs) {
+        const req =
+          `GET ${tpl.path} HTTP/1.1\r\n` +
+          `Host: ${tpl.host}\r\n` +
+          `Upgrade: websocket\r\n` +
+          `Connection: Upgrade\r\n` +
+          `Sec-WebSocket-Key: ${wsKey}\r\n` +
+          `Sec-WebSocket-Version: 13\r\n` +
+          `User-Agent: Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36\r\n\r\n`;
+        socket.write(req);
+      } else {
+        const req =
+          `HEAD / HTTP/1.1\r\n` +
+          `Host: ${tpl.host}\r\n` +
+          `Connection: close\r\n` +
+          `User-Agent: Mozilla/5.0\r\n\r\n`;
+        socket.write(req);
+      }
+    });
+
+    const evaluateResponse = (s: tls.TLSSocket) => {
+      const statusMatch = HTTP_STATUS_RE.exec(responseBuf);
+      if (!statusMatch) {
+        done({ ok: false, reason: 'ws_rejected' }, s);
+        return;
+      }
+      const statusCode = Number.parseInt(statusMatch[1], 10);
+      const { colo, country } = extractColoAndCountry(responseBuf);
+      const hasCfErrorBody = CF_ERROR_BODY_RE.test(responseBuf);
+      const isCfError = CF_ERROR_STATUSES.has(statusCode) || hasCfErrorBody;
+      const wsOk = isWs && statusCode === 101 && /upgrade:\s*websocket/i.test(responseBuf);
+      const rttMs = Math.round((performance.now() - start) * 10) / 10;
+
+      if (strictMode) {
+        if (isCfError) {
+          done({ ok: false, reason: 'cf_error' }, s);
+          return;
+        }
+        if (isWs && !wsOk) {
+          done({ ok: false, reason: 'ws_rejected' }, s);
+          return;
+        }
+      } else if (isCfError && statusCode >= 520) {
+        done({ ok: false, reason: 'cf_error' }, s);
+        return;
+      }
+
+      done(
+        {
+          ok: true,
+          result: {
+            ip,
+            pingMs: Math.round((isWs ? Math.min(rttMs, tlsMs * 2.5) : tlsMs) * 10) / 10,
+            family,
+            colo: colo || undefined,
+            country: country || undefined,
+            wsOk: isWs ? wsOk : undefined,
+            wsStatus: isWs ? statusCode : null,
+            httpStatus: statusCode,
+            tlsVersion: tlsVersion || undefined,
+            alpn: negotiatedAlpn || undefined,
+          },
+        },
+        s,
+      );
+    };
+
+    socket.on('data', (chunk: Buffer) => {
+      if (settled) return;
+      responseBuf += chunk.toString('ascii');
+      if (responseBuf.includes('\r\n\r\n') || responseBuf.length > 4096) {
+        evaluateResponse(socket);
+      }
+    });
+
+    socket.once('end', () => {
+      if (settled) return;
+      if (responseBuf.includes('HTTP/')) evaluateResponse(socket);
+      else done({ ok: false, reason: secured ? 'ws_rejected' : 'tls_failed' }, socket);
+    });
+
+    socket.once('error', () => {
+      done({ ok: false, reason: secured ? 'ws_rejected' : 'tls_failed' }, socket);
+    });
   });
 }
 
@@ -967,20 +1185,20 @@ async function measureStability(
   ip: string,
   firstPing: number,
   port: number,
-  sni: string,
-  host: string,
+  tpl: ParsedTemplate,
   timeoutMs: number,
+  strictMode: boolean,
   signal: AbortSignal,
 ): Promise<{ avgPing: number; jitter: number; loss: number }> {
   const samples: number[] = [firstPing];
   let failures = 0;
-  const extraProbes = 2;
+  const extraProbes = strictMode ? 3 : 2;
 
   for (let i = 0; i < extraProbes; i++) {
     if (signal.aborted) break;
-    const res = await testIpLatency(ip, port, sni, host, Math.min(timeoutMs, 2200), signal);
-    if (res) {
-      samples.push(res.pingMs);
+    const outcome = await probeStrictWsOrTls(ip, port, tpl, Math.min(timeoutMs, 2400), strictMode, signal);
+    if (outcome.ok && outcome.result) {
+      samples.push(outcome.result.pingMs);
     } else {
       failures++;
     }
@@ -1469,25 +1687,34 @@ app.get('/api/probe', async (req: Request, res: Response) => {
   }
 
   const effectivePort = resolveEffectivePort(tpl.port, req.query.port);
-  const effectiveQuery = applyQueryOverrides(tpl.query, fpOverride);
+  const strictMode = req.query.strict !== '0';
+  const effectiveQuery = applyQueryOverrides(tpl.query, fpOverride, true);
   const abortController = new AbortController();
   const onClose = () => abortController.abort();
   req.on('close', onClose);
 
   try {
-    const first = await testIpLatency(ip, effectivePort, tpl.sni, tpl.host, timeoutMs, abortController.signal);
-    if (!first) {
-      res.json({ ok: false, error: 'آیپی در تست مجدد پاسخ نداد.' });
+    const first = await probeStrictWsOrTls(ip, effectivePort, tpl, timeoutMs, strictMode, abortController.signal);
+    if (!first.ok || !first.result) {
+      const reasonMsg =
+        first.reason === 'ws_rejected'
+          ? 'هندشیک WebSocket (کد 101) روی مسیر کانفیگ رد شد.'
+          : first.reason === 'cf_error'
+            ? 'کلودفلر خطای دسترسی/پراکسی برگرداند.'
+            : first.reason === 'tls_failed'
+              ? 'خطا در برقراری TLS یا گواهی معتبر.'
+              : 'آیپی در تست مجدد پاسخ نداد.';
+      res.json({ ok: false, reason: first.reason, error: reasonMsg });
       return;
     }
 
     const stability = await measureStability(
       ip,
-      first.pingMs,
+      first.result.pingMs,
       effectivePort,
-      tpl.sni,
-      tpl.host,
+      tpl,
       timeoutMs,
+      strictMode,
       abortController.signal,
     );
     const speed = await testIpSpeed(ip, effectivePort, 3000, abortController.signal);
@@ -1502,8 +1729,14 @@ app.get('/api/probe', async (req: Request, res: Response) => {
       loss: stability.loss,
       speed,
       score,
-      colo: first.colo || undefined,
-      country: first.country || undefined,
+      colo: first.result.colo || undefined,
+      country: first.result.country || undefined,
+      wsOk: first.result.wsOk,
+      wsStatus: first.result.wsStatus,
+      httpStatus: first.result.httpStatus,
+      tlsVersion: first.result.tlsVersion,
+      alpn: first.result.alpn,
+      verified: strictMode && (tpl.type !== 'ws' || first.result.wsOk === true) && stability.loss <= 34,
       config: buildVlessConfig(
         tpl,
         ip,
@@ -1582,6 +1815,9 @@ app.get('/api/scan', async (req: Request, res: Response) => {
   const timeoutMs = clampInt(req.query.timeout, 2200, 1000, 4000);
   const includeMetrics = req.query.metrics !== '0';
   const stabilityCheck = req.query.stability !== '0';
+  const strictMode = req.query.strict !== '0';
+  const minSpeedRaw = Number.parseFloat(String(req.query.minSpeed ?? '0'));
+  const minSpeedMbps = Number.isFinite(minSpeedRaw) ? Math.max(0, Math.min(50, minSpeedRaw)) : 0;
 
   // Filter optional country preset or CIDR selection strictly against the hardcoded Cloudflare allowlist
   const countryRaw = (typeof req.query.country === 'string' ? req.query.country : 'ALL').toUpperCase();
@@ -1615,7 +1851,7 @@ app.get('/api/scan', async (req: Request, res: Response) => {
   }
 
   const effectivePort = resolveEffectivePort(tpl.port, req.query.port);
-  const effectiveQuery = applyQueryOverrides(tpl.query, fpOverride);
+  const effectiveQuery = applyQueryOverrides(tpl.query, fpOverride, true);
 
   activeScans++;
   const startedAt = performance.now();
@@ -1674,12 +1910,23 @@ app.get('/api/scan', async (req: Request, res: Response) => {
 
     if (abortController.signal.aborted) return;
 
+    const modeLabel = strictMode && tpl.type === 'ws' ? 'TLS + WebSocket (101)' : 'پینگ و TLS';
     sendSse({
       type: 'status',
       phase: 'stage1',
       ipv6Supported,
-      msg: `مرحله ۱ از ۲: تست پینگ و TLS روی ${candidates.length} آیپی (پورت ${effectivePort})...`,
+      msg: `مرحله ۱ از ۲: غربال‌گری واقعی ${modeLabel} روی ${candidates.length} آیپی (پورت ${effectivePort})...`,
     });
+
+    const diagnostics: ScanDiagnostics = {
+      total: candidates.length,
+      tlsFailed: 0,
+      wsRejected: 0,
+      cfError: 0,
+      highLoss: 0,
+      lowSpeed: 0,
+      passed: 0,
+    };
 
     const alive: LatencyResult[] = [];
     let done = 0;
@@ -1689,14 +1936,18 @@ app.get('/api/scan', async (req: Request, res: Response) => {
       candidates,
       concurrency,
       abortController.signal,
-      (ip) => testIpLatency(ip, effectivePort, tpl.sni, tpl.host, timeoutMs, abortController.signal),
-      (result, ip) => {
+      (ip) => probeStrictWsOrTls(ip, effectivePort, tpl, timeoutMs, strictMode, abortController.signal),
+      (outcome, ip) => {
         done++;
-        if (result) {
-          alive.push(result);
-          if (bestPing === undefined || result.pingMs < bestPing) {
-            bestPing = result.pingMs;
+        if (outcome.ok && outcome.result) {
+          alive.push(outcome.result);
+          if (bestPing === undefined || outcome.result.pingMs < bestPing) {
+            bestPing = outcome.result.pingMs;
           }
+        } else {
+          if (outcome.reason === 'ws_rejected') diagnostics.wsRejected++;
+          else if (outcome.reason === 'cf_error') diagnostics.cfError++;
+          else diagnostics.tlsFailed++;
         }
         if (done % 5 === 0 || done === candidates.length) {
           sendSse({
@@ -1707,6 +1958,7 @@ app.get('/api/scan', async (req: Request, res: Response) => {
             alive: alive.length,
             currentIp: ip,
             bestPing,
+            diagnostics,
           });
         }
       },
@@ -1717,11 +1969,15 @@ app.get('/api/scan', async (req: Request, res: Response) => {
     if (alive.length === 0) {
       sendSse({
         type: 'done',
-        msg: 'هیچ آیپی سالمی پیدا نشد. بازه‌های انتخابی، پورت یا حالت IP را تغییر دهید.',
+        msg:
+          strictMode && tpl.type === 'ws' && diagnostics.wsRejected > 0
+            ? `هیچ آی‌پی هندشیک واقعی WebSocket (101) را روی مسیر کانفیگ عبور نداد (${diagnostics.wsRejected} رد WS، ${diagnostics.tlsFailed} خطای TLS، ${diagnostics.cfError} خطای کلودفلر). لینک قالب/Host/Path را بررسی کنید یا روی APK اندروید اسکن بگیرید.`
+            : 'هیچ آیپی سالمی پیدا نشد. بازه‌های انتخابی، پورت یا حالت IP را تغییر دهید.',
         ipv6Supported,
         totalScanned: candidates.length,
         aliveCount: 0,
         elapsedMs: Math.round(performance.now() - startedAt),
+        diagnostics,
         results: [],
       });
       return;
@@ -1735,8 +1991,8 @@ app.get('/api/scan', async (req: Request, res: Response) => {
       phase: 'stage2',
       ipv6Supported,
       msg: stabilityCheck
-        ? `مرحله ۲ از ۲: تست ثبات (Jitter) و سرعت دانلود روی ${speedCandidates.length} آیپی برتر...`
-        : `مرحله ۲ از ۲: تست سرعت دانلود واقعی روی ${speedCandidates.length} آیپی برتر...`,
+        ? `مرحله ۲ از ۲: تست ثبات (Jitter/Loss) و سرعت دانلود واقعی روی ${speedCandidates.length} آیپی تأییدشده...`
+        : `مرحله ۲ از ۲: تست سرعت دانلود واقعی روی ${speedCandidates.length} آیپی تأییدشده...`,
     });
 
     const scored: ScoredResult[] = [];
@@ -1755,6 +2011,7 @@ app.get('/api/scan', async (req: Request, res: Response) => {
         currentIp: cand.ip,
         bestPing,
         bestSpeed,
+        diagnostics,
       });
 
       const stability = stabilityCheck
@@ -1762,20 +2019,36 @@ app.get('/api/scan', async (req: Request, res: Response) => {
             cand.ip,
             cand.pingMs,
             effectivePort,
-            tpl.sni,
-            tpl.host,
+            tpl,
             timeoutMs,
+            strictMode,
             abortController.signal,
           )
         : { avgPing: cand.pingMs, jitter: 0, loss: 0 };
 
       if (abortController.signal.aborted) return;
 
+      if (strictMode && stability.loss > 34) {
+        diagnostics.highLoss++;
+        continue;
+      }
+
       const mbps = await testIpSpeed(cand.ip, effectivePort, 3200, abortController.signal);
       if (abortController.signal.aborted) return;
 
+      if (strictMode && minSpeedMbps > 0 && mbps < minSpeedMbps) {
+        diagnostics.lowSpeed++;
+        continue;
+      }
+
       if (mbps > bestSpeed) bestSpeed = mbps;
       const score = calculateScore(stability.avgPing, stability.jitter, stability.loss, mbps, preset);
+      const verified =
+        strictMode &&
+        (tpl.type !== 'ws' || cand.wsOk === true) &&
+        stability.loss <= 34 &&
+        (minSpeedMbps === 0 || mbps >= minSpeedMbps);
+
       const item: ScoredResult = {
         ip: cand.ip,
         family: cand.family,
@@ -1787,6 +2060,12 @@ app.get('/api/scan', async (req: Request, res: Response) => {
         score,
         colo: cand.colo || undefined,
         country: cand.country || undefined,
+        wsOk: cand.wsOk,
+        wsStatus: cand.wsStatus,
+        httpStatus: cand.httpStatus,
+        tlsVersion: cand.tlsVersion,
+        alpn: cand.alpn,
+        verified,
         config: buildVlessConfig(
           tpl,
           cand.ip,
@@ -1800,6 +2079,7 @@ app.get('/api/scan', async (req: Request, res: Response) => {
         testedAt: new Date().toISOString(),
       };
       scored.push(item);
+      diagnostics.passed++;
 
       sendSse({
         type: 'candidate',
@@ -1815,6 +2095,7 @@ app.get('/api/scan', async (req: Request, res: Response) => {
         currentIp: cand.ip,
         bestPing: Math.min(bestPing ?? stability.avgPing, stability.avgPing),
         bestSpeed,
+        diagnostics,
       });
     }
 
@@ -1823,11 +2104,15 @@ app.get('/api/scan', async (req: Request, res: Response) => {
 
     sendSse({
       type: 'done',
-      msg: `اسکن تمام شد. ${best.length} کانفیگ برتر آماده کپی و ایمپورت هستند.`,
+      msg:
+        best.length > 0
+          ? `اسکن تمام شد. ${best.length} آی‌پی تأییدشده واقعی آماده اتصال و ایمپورت هستند.`
+          : 'آی‌پی‌های مرحله اول در بررسی سخت‌گیرانه پایداری/سرعت حذف شدند. حداقل سرعت را کاهش دهید یا تعداد نمونه را بیشتر کنید.',
       ipv6Supported,
       totalScanned: candidates.length,
       aliveCount: alive.length,
       elapsedMs: Math.round(performance.now() - startedAt),
+      diagnostics,
       results: best,
     });
   } catch (err) {

@@ -1,4 +1,5 @@
 import JSZip from 'jszip';
+import { ANDROID_V220_OVERRIDES } from './androidGenerated';
 
 function escapeKotlinString(value: string): string {
   return value
@@ -962,7 +963,7 @@ export function buildAndroidFiles(templateUrl: string, hasLauncherIcon: boolean)
         android:roundIcon="@drawable/ic_launcher"`
     : '';
 
-  return {
+  const files: Record<string, string> = {
     'settings.gradle.kts': `pluginManagement {
     repositories {
         google()
@@ -2213,6 +2214,13 @@ jobs:
 - \`app-release.aab\`: آپلود در **Google Play Console**
 `,
   };
+  Object.assign(files, ANDROID_V220_OVERRIDES);
+  files['app/src/main/java/com/fazel/rezazadeh/ScannerEngine.kt'] =
+    ANDROID_V220_OVERRIDES['app/src/main/java/com/fazel/rezazadeh/ScannerEngine.kt'].replace(
+      'const val DEFAULT_TEMPLATE = "vless://00000000-0000-0000-0000-000000000000@example.com:443?encryption=none&security=tls&type=ws#example"',
+      `const val DEFAULT_TEMPLATE = "${safeTemplate}"`,
+    );
+  return files;
 }
 
 export async function generateAndroidProjectZip(templateUrl: string): Promise<Blob> {
