@@ -24,9 +24,9 @@ android {
         if (!keystorePath.isNullOrBlank() && file(keystorePath).exists()) {
             val stableSigning = create("release") {
                 storeFile = file(keystorePath)
-                storePassword = System.getenv("KEYSTORE_PASSWORD") ?: ""
-                keyAlias = System.getenv("KEY_ALIAS") ?: ""
-                keyPassword = System.getenv("KEY_PASSWORD") ?: ""
+                storePassword = (System.getenv("KEYSTORE_PASSWORD") ?: "").trim()
+                keyAlias = (System.getenv("KEY_ALIAS") ?: "").trim()
+                keyPassword = (System.getenv("KEY_PASSWORD") ?: "").trim()
                 enableV1Signing = true
                 enableV2Signing = true
                 enableV3Signing = true
@@ -54,7 +54,9 @@ android {
             signingConfig = signingConfigs.getByName("debug")
         }
         release {
+            isDebuggable = false
             isMinifyEnabled = false
+            isShrinkResources = false
             signingConfigs.findByName("release")?.let {
                 signingConfig = it
             }

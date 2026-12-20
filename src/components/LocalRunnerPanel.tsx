@@ -108,13 +108,13 @@ export function LocalRunnerPanel({
           </div>
           <div>
             <p className="text-xs font-medium text-[#60A5FA]">گام ۲ · ساخت ابری رایگان</p>
-            <h3 className="mt-1 text-sm font-semibold text-white">دریافت فایل app-debug.apk</h3>
+            <h3 className="mt-1 text-sm font-semibold text-white">دریافت فایل app-release.apk</h3>
             <p className="mt-1.5 text-xs leading-relaxed text-[#94A3B8]">
-              در GitHub وارد تب Actions شوید؛ پس از پایان فرایند ساخت، بدون نیاز به Android Studio فایل{' '}
+              پس از تیک سبز در Actions، وارد بخش Releases شوید و فایل امضاشده{' '}
               <span className="font-mono text-[#CBD5E1]" dir="ltr">
-                app-debug.apk
+                app-release.apk
               </span>{' '}
-              آماده دانلود و نصب روی گوشی است.
+              را مستقیم روی گوشی دانلود و نصب کنید (در صورت نصب بودن نسخه Debug قبلی، ابتدا آن را حذف کنید).
             </p>
           </div>
           <div>
