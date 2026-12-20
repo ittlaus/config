@@ -127,7 +127,11 @@ jobs:
         run: |
           set -euo pipefail
           BUILD_TOOLS="$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)"
-          RELEASE_APK="android/app/build/outputs/apk/release/app-release.apk"
+          if [ "${RELEASE_SIGNED:-false}" = "true" ]; then
+            RELEASE_APK="android/app/build/outputs/apk/release/app-release.apk"
+          else
+            RELEASE_APK="android/app/build/outputs/apk/release/app-release-unsigned.apk"
+          fi
           DEBUG_APK="android/app/build/outputs/apk/debug/app-debug.apk"
           RELEASE_AAB="android/app/build/outputs/bundle/release/app-release.aab"
           for artifact in "$RELEASE_APK" "$DEBUG_APK" "$RELEASE_AAB"; do
