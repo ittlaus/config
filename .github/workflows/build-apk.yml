@@ -71,16 +71,44 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          if [ -z "${KEYSTORE_BASE64:-}" ] || [ -z "${KEYSTORE_PASSWORD:-}" ] || [ -z "${KEY_ALIAS:-}" ] || [ -z "${KEY_PASSWORD:-}" ]; then
-            echo "::error::Configure KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD before building or publishing."
+          if [ -z "${KEYSTORE_BASE64:-}" ] &&
+             [ -z "${KEYSTORE_PASSWORD:-}" ] &&
+             [ -z "${KEY_ALIAS:-}" ] &&
+             [ -z "${KEY_PASSWORD:-}" ]; then
+            echo "RELEASE_SIGNED=false" >> "$GITHUB_ENV"
+            echo "ARTIFACT_SUFFIX=unsigned" >> "$GITHUB_ENV"
+            echo "::warning::Release signing secrets are not configured. Building unsigned artifacts; these will not be published as a GitHub release."
+            exit 0
+          fi
+
+          if [ -z "${KEYSTORE_BASE64:-}" ] ||
+             [ -z "${KEYSTORE_PASSWORD:-}" ] ||
+             [ -z "${KEY_ALIAS:-}" ] ||
+             [ -z "${KEY_PASSWORD:-}" ]; then
+            echo "::error::Signing secrets are only partially configured. Set all four secrets or remove all four to build unsigned artifacts."
             exit 1
           fi
+
           KS_FILE="$RUNNER_TEMP/upload-keystore.jks"
-          printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KS_FILE"
-          test -s "$KS_FILE"
-          keytool -list -keystore "$KS_FILE" -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" >/dev/null
+          if ! printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KS_FILE"; then
+            echo "::error::KEYSTORE_BASE64 is not valid base64."
+            exit 1
+          fi
+
+          if [ ! -s "$KS_FILE" ] ||
+             ! keytool -list -keystore "$KS_FILE" -storepass "$KEYSTORE_PASSWORD" >/dev/null 2>&1; then
+            echo "::error::The keystore could not be opened. Verify KEYSTORE_BASE64 and KEYSTORE_PASSWORD."
+            exit 1
+          fi
+
+          if ! keytool -list -keystore "$KS_FILE" -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" >/dev/null 2>&1; then
+            echo "::error::KEY_ALIAS '$KEY_ALIAS' was not found in the keystore."
+            exit 1
+          fi
+
           echo "KEYSTORE_FILE=$KS_FILE" >> "$GITHUB_ENV"
           echo "RELEASE_SIGNED=true" >> "$GITHUB_ENV"
+          echo "ARTIFACT_SUFFIX=signed" >> "$GITHUB_ENV"
           echo "Release keystore decoded and verified successfully."
 
       - name: Build signed APK + AAB
@@ -102,9 +130,13 @@ jobs:
           test -s "$DEBUG_APK"
           test -s "$RELEASE_AAB"
           "$BUILD_TOOLS/zipalign" -c 4 "$RELEASE_APK"
-          "$BUILD_TOOLS/apksigner" verify --verbose "$RELEASE_APK"
           "$BUILD_TOOLS/zipalign" -c 4 "$DEBUG_APK"
           "$BUILD_TOOLS/apksigner" verify --verbose "$DEBUG_APK"
+          if [ "${RELEASE_SIGNED:-false}" = "true" ]; then
+            "$BUILD_TOOLS/apksigner" verify --verbose "$RELEASE_APK"
+          else
+            echo "::warning::Release APK and AAB are unsigned and cannot be published to app stores."
+          fi
           BADGING="$("$BUILD_TOOLS/aapt" dump badging "$RELEASE_APK")"
           printf '%s\n' "$BADGING" | head -n 15
           if grep -q "application-debuggable" <<<"$BADGING"; then
@@ -115,14 +147,14 @@ jobs:
       - name: Upload release artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: fazel-rezazadeh-v2.3.1
+          name: fazel-rezazadeh-v2.3.1-${{ env.ARTIFACT_SUFFIX }}
           path: |
             android/app/build/outputs/apk/release/*.apk
             android/app/build/outputs/apk/debug/app-debug.apk
             android/app/build/outputs/bundle/release/*.aab
 
-      - name: Publish v2.3.1
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+      - name: Publish signed v2.3.1
+        if: ${{ env.RELEASE_SIGNED == 'true' }}
         uses: softprops/action-gh-release@v3
         with:
           tag_name: v2.3.1
@@ -141,3 +173,7 @@ jobs:
             android/app/build/outputs/apk/debug/app-debug.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Skip GitHub release publication without signing key
+        if: ${{ env.RELEASE_SIGNED != 'true' }}
+        run: echo "::notice::Build artifacts were uploaded, but no signed GitHub release was published."
