@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Bundle
@@ -84,10 +85,44 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun startSniScan(paramsJson: String) {
+            runOnUiThread {
+                scanJob?.cancel()
+                scanJob = scope.launch {
+                    ScannerEngine.scanFreeSni(paramsJson) { event ->
+                        emitToWeb(event)
+                    }
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun probeIp(paramsJson: String) {
+            scope.launch {
+                val res = ScannerEngine.probeSingleIp(paramsJson)
+                emitToWeb(res)
+            }
+        }
+
+        @JavascriptInterface
         fun copyText(text: String): Boolean {
             return try {
                 val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 cm.setPrimaryClip(ClipData.newPlainText("vless", text))
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun shareText(text: String): Boolean {
+            return try {
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, text)
+                }
+                startActivity(Intent.createChooser(intent, "اشتراک‌گذاری کانفیگ‌ها"))
                 true
             } catch (_: Exception) {
                 false

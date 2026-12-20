@@ -5,16 +5,161 @@ export const DEFAULT_TEMPLATE =
   '&fp=android&type=ws&allowInsecure=0' +
   '&sni=muro-xp6d.tafe-fpgx46.workers.dev#Dev.Cop+%7C+CF-Direct+%7C+fazel';
 
+export const CF_IPV4_CIDRS: readonly string[] = [
+  '173.245.48.0/20',
+  '103.21.244.0/22',
+  '103.22.200.0/22',
+  '103.31.4.0/22',
+  '141.101.64.0/18',
+  '108.162.192.0/18',
+  '190.93.240.0/20',
+  '188.114.96.0/20',
+  '197.234.240.0/22',
+  '198.41.128.0/17',
+  '162.158.0.0/15',
+  '104.16.0.0/13',
+  '104.24.0.0/14',
+  '172.64.0.0/13',
+  '131.0.72.0/22',
+];
+
+export const CF_IPV6_CIDRS: readonly string[] = [
+  '2a06:98c1:3100::/48',
+  '2a06:98c1:3101::/48',
+  '2a06:98c1:3102::/48',
+  '2a06:98c1:3103::/48',
+  '2a06:98c1:3104::/48',
+  '2a06:98c1:3105::/48',
+  '2606:4700:3030::/48',
+  '2606:4700:3031::/48',
+  '2606:4700:3032::/48',
+  '2606:4700:3033::/48',
+  '2606:4700:3034::/48',
+  '2606:4700:3035::/48',
+  '2606:4700:3036::/48',
+  '2606:4700:3037::/48',
+  '2606:4700:3038::/48',
+  '2c0f:f248:100::/48',
+  '2c0f:f248:200::/48',
+  '2400:cb00:2048::/48',
+];
+
+export type CountryCode = 'ALL' | 'US' | 'GB' | 'NL' | 'ZA';
+
+export interface CountryPreset {
+  code: CountryCode;
+  nameFa: string;
+  flag: string;
+  registry: string;
+  colosLabel: string;
+  ipv4Count: number;
+  ipv6Count: number;
+}
+
+export const COUNTRY_PRESETS: readonly CountryPreset[] = [
+  {
+    code: 'ALL',
+    nameFa: 'همه کشورها',
+    flag: '🌍',
+    registry: 'Anycast',
+    colosLabel: 'Global',
+    ipv4Count: 15,
+    ipv6Count: 18,
+  },
+  {
+    code: 'US',
+    nameFa: 'آمریکا',
+    flag: '🇺🇸',
+    registry: 'ARIN',
+    colosLabel: 'IAD · EWR · LAX · ORD',
+    ipv4Count: 7,
+    ipv6Count: 5,
+  },
+  {
+    code: 'GB',
+    nameFa: 'بریتانیا',
+    flag: '🇬🇧',
+    registry: 'RIPE',
+    colosLabel: 'LHR · MAN · EDI',
+    ipv4Count: 6,
+    ipv6Count: 4,
+  },
+  {
+    code: 'NL',
+    nameFa: 'هلند',
+    flag: '🇳🇱',
+    registry: 'RIPE',
+    colosLabel: 'AMS',
+    ipv4Count: 7,
+    ipv6Count: 4,
+  },
+  {
+    code: 'ZA',
+    nameFa: 'آفریقای جنوبی',
+    flag: '🇿🇦',
+    registry: 'AFRINIC',
+    colosLabel: 'JNB · CPT · DUR',
+    ipv4Count: 8,
+    ipv6Count: 4,
+  },
+];
+
+export type SniCategory = 'all' | 'cloudflare' | 'cdn' | 'tech' | 'global' | 'custom';
+
+export interface SniProbeResult {
+  host: string;
+  category: Exclude<SniCategory, 'all'>;
+  resolvedIp: string;
+  isCloudflare: boolean;
+  cfTlsOk: boolean;
+  directTlsOk: boolean;
+  httpStatus: number | null;
+  ping: number;
+  tlsVersion: string;
+  server: string;
+  colo: string;
+  country: string;
+  score: number;
+}
+
+export const CF_TLS_PORTS: readonly number[] = [443, 2053, 2083, 2087, 2096, 8443];
+
+export const FINGERPRINT_OPTIONS: readonly { value: string; label: string }[] = [
+  { value: '', label: 'از لینک قالب' },
+  { value: 'chrome', label: 'Chrome' },
+  { value: 'android', label: 'Android' },
+  { value: 'firefox', label: 'Firefox' },
+  { value: 'safari', label: 'Safari' },
+  { value: 'ios', label: 'iOS' },
+  { value: 'edge', label: 'Edge' },
+  { value: 'randomized', label: 'Randomized' },
+];
+
 export type ScanMode = 'auto' | 'ipv4' | 'ipv6' | 'both';
+export type ScorePreset = 'balanced' | 'ping' | 'speed';
+export type RemarkFormat = 'detailed' | 'compact' | 'plain';
+
+export interface TemplateProfile {
+  id: string;
+  name: string;
+  template: string;
+}
 
 export interface ScanSettings {
   template: string;
   mode: ScanMode;
+  country: CountryCode;
+  preset: ScorePreset;
+  portOverride: number | null;
+  fpOverride: string;
+  remarkFormat: RemarkFormat;
+  selectedCidrs: string[];
   count: number;
   top: number;
   concurrency: number;
   timeout: number;
   includeMetrics: boolean;
+  stabilityCheck: boolean;
 }
 
 export interface ParsedVless {
@@ -34,16 +179,25 @@ export interface ParsedVless {
 export interface ScanResultItem {
   ip: string;
   family: 4 | 6;
+  port?: number;
   ping: number;
+  jitter?: number;
+  loss?: number;
   speed: number;
   score: number;
+  colo?: string;
+  country?: string;
   config: string;
+  testedAt?: string;
 }
 
 export interface ScanHistoryEntry {
   id: string;
   createdAt: string;
   mode: ScanMode;
+  country?: CountryCode;
+  preset?: ScorePreset;
+  port?: number;
   totalScanned: number;
   aliveCount: number;
   elapsedMs: number;
@@ -120,6 +274,16 @@ export function parseVlessTemplateClient(
   };
 }
 
+export function encodeConfigsBase64(configs: string[]): string {
+  const joined = configs.join('\n');
+  const bytes = new TextEncoder().encode(joined);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
 export function getModeLabel(mode: ScanMode): string {
   switch (mode) {
     case 'auto':
@@ -130,6 +294,17 @@ export function getModeLabel(mode: ScanMode): string {
       return 'IPv6';
     case 'both':
       return 'ترکیبی';
+  }
+}
+
+export function getPresetLabel(preset: ScorePreset): string {
+  switch (preset) {
+    case 'balanced':
+      return 'متعادل';
+    case 'ping':
+      return 'کمترین پینگ';
+    case 'speed':
+      return 'بیشترین سرعت';
   }
 }
 
@@ -151,6 +326,51 @@ export function formatRelativeDate(iso: string): string {
   } catch {
     return iso;
   }
+}
+
+export function applySniHostToTemplate(
+  rawUrl: string,
+  updates: { sni?: string; host?: string },
+): string | null {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'vless:') return null;
+    if (updates.sni && HOSTNAME_RE.test(updates.sni.trim())) {
+      parsed.searchParams.set('sni', updates.sni.trim());
+    }
+    if (updates.host && HOSTNAME_RE.test(updates.host.trim())) {
+      parsed.searchParams.set('host', updates.host.trim());
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+export function getCountryMeta(code?: string): { flag: string; label: string } {
+  const upper = (code || '').toUpperCase();
+  const preset = COUNTRY_PRESETS.find((c) => c.code === upper);
+  if (preset) return { flag: preset.flag, label: preset.nameFa };
+  const extras: Record<string, { flag: string; label: string }> = {
+    DE: { flag: '🇩🇪', label: 'آلمان' },
+    FR: { flag: '🇫🇷', label: 'فرانسه' },
+    FI: { flag: '🇫🇮', label: 'فنلاند' },
+    SE: { flag: '🇸🇪', label: 'سوئد' },
+    CA: { flag: '🇨🇦', label: 'کانادا' },
+    SG: { flag: '🇸🇬', label: 'سنگاپور' },
+    JP: { flag: '🇯🇵', label: 'ژاپن' },
+    AE: { flag: '🇦🇪', label: 'امارات' },
+    TR: { flag: '🇹🇷', label: 'ترکیه' },
+    BR: { flag: '🇧🇷', label: 'برزیل' },
+    AU: { flag: '🇦🇺', label: 'استرالیا' },
+    PL: { flag: '🇵🇱', label: 'لهستان' },
+    IT: { flag: '🇮🇹', label: 'ایتالیا' },
+    ES: { flag: '🇪🇸', label: 'اسپانیا' },
+    CH: { flag: '🇨🇭', label: 'سوئیس' },
+    BE: { flag: '🇧🇪', label: 'بلژیک' },
+    AT: { flag: '🇦🇹', label: 'اتریش' },
+  };
+  return extras[upper] || { flag: '🌐', label: upper || 'نامشخص' };
 }
 
 export function truncateMiddle(str: string, startLen = 8, endLen = 6): string {

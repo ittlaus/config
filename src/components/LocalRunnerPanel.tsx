@@ -76,10 +76,10 @@ export function LocalRunnerPanel({
               پیشنهادی برای اسکن واقعی روی سیم‌کارت (بدون Termux)
             </p>
             <h2 className="mt-1 text-lg font-semibold text-white">
-              ساخت اپلیکیشن اندروید (APK) با اسکنر بومی SSLSocket + SNI
+              اپلیکیشن اندروید نسخه ۲.۰ (APK) با اسکنر بومی SSLSocket + SNI
             </h2>
             <p className="mt-1.5 text-sm leading-relaxed text-[#94A3B8]">
-              این پکیج شامل پروژه کامل اندروید (Kotlin + Coroutines + WebView بومی) به‌همراه قالب VLESS فعلی شما و فایل ساخت خودکار GitHub Actions است. بعد از نصب APK روی گوشی، تمام اسکن‌ها مستقیم روی اینترنت سیم‌کارت خودتان و بدون نیاز به Termux یا سرور خارجی انجام می‌شود.
+              نسخه حرفه‌ای v2.0.0 شامل سنجش Jitter و Packet Loss، انتخاب پورت و Fingerprint دلخواه، خروجی اشتراک Base64، اشتراک‌گذاری مستقیم، تست مجدد تک‌آیپی و ذخیره خودکار تنظیمات و نتایج روی اینترنت سیم‌کارت شما (بدون Termux).
             </p>
           </div>
 

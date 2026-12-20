@@ -23,12 +23,18 @@ import java.net.URLDecoder
 import java.net.URLEncoder
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
+import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.random.Random
 
@@ -36,6 +42,11 @@ object ScannerEngine {
     const val DEFAULT_TEMPLATE = "vless://5cb9a8d2-0e5b-46f6-8b0a-f605d1971761@[2a06:98c1:3100::fdc5]:443?path=%2Fstream%2FDEVCOP%2Ff605d1971761%3Fed%3D2048&security=tls&encryption=none&insecure=0&host=muro-xp6d.tafe-fpgx46.workers.dev&fp=android&type=ws&allowInsecure=0&sni=muro-xp6d.tafe-fpgx46.workers.dev#Dev.Cop+%7C+CF-Direct+%7C+fazel"
 
     private val HOSTNAME_RE = Regex("^[a-zA-Z0-9]([a-zA-Z0-9.-]{0,251}[a-zA-Z0-9])?$")
+
+    private val ALLOWED_TLS_PORTS = setOf(443, 2053, 2083, 2087, 2096, 8443)
+    private val ALLOWED_FPS = setOf(
+        "chrome", "firefox", "safari", "ios", "android", "edge", "360", "qq", "random", "randomized"
+    )
 
     private val CF_IPV4_CIDRS = listOf(
         "173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22",
@@ -49,8 +60,40 @@ object ScannerEngine {
         "2a06:98c1:3103::/48", "2a06:98c1:3104::/48", "2a06:98c1:3105::/48",
         "2606:4700:3030::/48", "2606:4700:3031::/48", "2606:4700:3032::/48",
         "2606:4700:3033::/48", "2606:4700:3034::/48", "2606:4700:3035::/48",
-        "2606:4700:3036::/48", "2606:4700:3037::/48", "2606:4700:3038::/48"
+        "2606:4700:3036::/48", "2606:4700:3037::/48", "2606:4700:3038::/48",
+        "2c0f:f248:100::/48", "2c0f:f248:200::/48", "2400:cb00:2048::/48"
     )
+
+    private val COUNTRY_V4 = mapOf(
+        "US" to listOf("104.16.0.0/13", "104.24.0.0/14", "172.64.0.0/13", "162.158.0.0/15", "198.41.128.0/17", "108.162.192.0/18", "173.245.48.0/20"),
+        "GB" to listOf("141.101.64.0/18", "188.114.96.0/20", "104.18.0.0/16", "104.20.0.0/16", "104.21.0.0/16", "162.159.0.0/16"),
+        "NL" to listOf("190.93.240.0/20", "104.16.0.0/16", "104.17.0.0/16", "104.22.0.0/16", "104.26.0.0/16", "172.67.0.0/16", "188.114.97.0/24"),
+        "ZA" to listOf("197.234.240.0/22", "104.25.0.0/16", "104.27.0.0/16", "172.66.0.0/16", "172.64.0.0/16", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22")
+    )
+
+    private val COUNTRY_V6 = mapOf(
+        "US" to listOf("2606:4700:3030::/48", "2606:4700:3031::/48", "2606:4700:3032::/48", "2606:4700:3033::/48", "2606:4700:3034::/48"),
+        "GB" to listOf("2a06:98c1:3100::/48", "2a06:98c1:3101::/48", "2a06:98c1:3102::/48", "2606:4700:3035::/48"),
+        "NL" to listOf("2a06:98c1:3103::/48", "2a06:98c1:3104::/48", "2a06:98c1:3105::/48", "2606:4700:3036::/48"),
+        "ZA" to listOf("2c0f:f248:100::/48", "2c0f:f248:200::/48", "2606:4700:3037::/48", "2606:4700:3038::/48")
+    )
+
+    private val FREE_SNI_HOSTS = listOf(
+        "speed.cloudflare.com", "cdnjs.cloudflare.com", "developers.cloudflare.com", "radar.cloudflare.com",
+        "dash.cloudflare.com", "blog.cloudflare.com", "support.cloudflare.com", "challenges.cloudflare.com",
+        "one.one.one.one", "cloudflarestatus.com", "www.cloudflare.com", "discord.com", "medium.com",
+        "www.npmjs.com", "www.canva.com", "www.shopify.com", "www.notion.so", "www.figma.com",
+        "stackoverflow.com", "www.digitalocean.com", "www.udemy.com", "unsplash.com", "gitlab.com",
+        "www.tradingview.com", "www.coingecko.com", "vercel.com", "www.netlify.com", "supabase.com",
+        "cdnjs.com", "unpkg.com", "cdn.jsdelivr.net", "fonts.bunny.net", "www.speedtest.net",
+        "www.mozilla.org", "www.wikimedia.org", "time.is", "ipinfo.io", "httpbin.org"
+    )
+
+    private val CF_RAY_RE = Regex("cf-ray:\\s*[^\\r\\n-]*-([A-Z]{3})", RegexOption.IGNORE_CASE)
+    private val HTTP_STATUS_RE = Regex("^HTTP/\\d(?:\\.\\d)?\\s+(\\d{3})", RegexOption.IGNORE_CASE)
+
+    private val CF_IPV4_SET = CF_IPV4_CIDRS.toSet()
+    private val CF_IPV6_SET = CF_IPV6_CIDRS.toSet()
 
     data class ParsedTemplate(
         val uuid: String,
@@ -61,24 +104,48 @@ object ScannerEngine {
         val host: String
     )
 
-    data class LatencyResult(val ip: String, val pingMs: Double, val family: Int)
+    data class LatencyResult(
+        val ip: String,
+        val pingMs: Double,
+        val family: Int,
+        val colo: String = "",
+        val status: Int = 0
+    )
+
+    data class StabilityResult(val avgPing: Double, val jitter: Double, val loss: Int)
 
     data class ScoredResult(
         val ip: String,
+        val port: Int,
         val family: Int,
         val ping: Double,
+        val jitter: Double,
+        val loss: Int,
         val speed: Double,
         val score: Double,
-        val config: String
+        val colo: String,
+        val config: String,
+        val testedAt: String
     ) {
         fun toJson(): JSONObject = JSONObject().apply {
             put("ip", ip)
+            put("port", port)
             put("family", family)
             put("ping", ping)
+            put("jitter", jitter)
+            put("loss", loss)
             put("speed", speed)
             put("score", score)
+            put("colo", colo)
             put("config", config)
+            put("testedAt", testedAt)
         }
+    }
+
+    private fun nowIsoUtc(): String {
+        val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
+        sdf.timeZone = TimeZone.getTimeZone("UTC")
+        return sdf.format(Date())
     }
 
     private fun createProbeSslContext(): SSLContext {
@@ -90,6 +157,43 @@ object ScannerEngine {
         })
         return SSLContext.getInstance("TLS").apply {
             init(null, trustAll, SecureRandom())
+        }
+    }
+
+    private fun ipInCidr(ipBytes: ByteArray, cidr: String): Boolean {
+        return try {
+            val parts = cidr.split("/")
+            val netBytes = InetAddress.getByName(parts[0]).address
+            if (ipBytes.size != netBytes.size) return false
+            val prefix = parts[1].toInt()
+            val fullBytes = prefix / 8
+            val remBits = prefix % 8
+            for (i in 0 until fullBytes) {
+                if (ipBytes[i] != netBytes[i]) return false
+            }
+            if (remBits > 0) {
+                val mask = (0xFF shl (8 - remBits)) and 0xFF
+                if ((ipBytes[fullBytes].toInt() and mask) != (netBytes[fullBytes].toInt() and mask)) {
+                    return false
+                }
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun isIpInCloudflareAllowlist(ip: String): Boolean {
+        return try {
+            val trimmed = ip.trim().trimStart('[').trimEnd(']')
+            if (trimmed.isEmpty() || trimmed.any { it.isLetter() && !trimmed.contains(":") }) {
+                return false
+            }
+            val bytes = InetAddress.getByName(trimmed).address
+            val list = if (bytes.size == 4) CF_IPV4_CIDRS else CF_IPV6_CIDRS
+            list.any { ipInCidr(bytes, it) }
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -118,6 +222,32 @@ object ScannerEngine {
             sni = sni,
             host = host
         )
+    }
+
+    private fun applyQueryOverrides(rawQuery: String, fpOverride: String): String {
+        val cleanFp = fpOverride.trim().lowercase(Locale.US)
+        if (cleanFp.isEmpty() || cleanFp !in ALLOWED_FPS) return rawQuery
+        val parts = if (rawQuery.isBlank()) mutableListOf() else rawQuery.split("&").filter { it.isNotEmpty() }.toMutableList()
+        var found = false
+        for (i in parts.indices) {
+            val key = parts[i].substringBefore("=")
+            if (key == "fp") {
+                parts[i] = "fp=${URLEncoder.encode(cleanFp, "UTF-8")}"
+                found = true
+                break
+            }
+        }
+        if (!found) parts.add("fp=${URLEncoder.encode(cleanFp, "UTF-8")}")
+        return parts.joinToString("&")
+    }
+
+    private fun calculateScore(pingMs: Double, speedMbps: Double, jitterMs: Double, lossPct: Int, preset: String): Double {
+        val raw = when (preset) {
+            "ping" -> 200.0 - pingMs * 0.65 - jitterMs * 0.9 - lossPct * 1.8 + speedMbps * 1.5
+            "speed" -> speedMbps * 14.0 - pingMs * 0.08 - jitterMs * 0.2 - lossPct * 1.2
+            else -> speedMbps * 10.0 - pingMs * 0.15 - jitterMs * 0.45 - lossPct * 1.5
+        }
+        return (max(0.0, raw) * 10.0).roundToInt() / 10.0
     }
 
     private fun randomIpv4(cidr: String): String {
@@ -185,6 +315,7 @@ object ScannerEngine {
     }
 
     private fun generateRandomIps(cidrs: List<String>, count: Int, family: Int): List<String> {
+        if (cidrs.isEmpty() || count <= 0) return emptyList()
         val set = LinkedHashSet<String>()
         var attempts = 0
         val maxAttempts = count * 5
@@ -198,20 +329,32 @@ object ScannerEngine {
 
     private fun buildVlessConfig(
         tpl: ParsedTemplate,
+        effectivePort: Int,
+        effectiveQuery: String,
         ip: String,
         pingMs: Double,
+        jitterMs: Double,
+        lossPct: Int,
         speedMbps: Double,
-        includeMetrics: Boolean
+        includeMetrics: Boolean,
+        remarkFormat: String
     ): String {
         val formattedIp = if (ip.contains(":")) "[$ip]" else ip
-        val remark = if (includeMetrics) {
-            val speedPart = if (speedMbps > 0) " | ${String.format(java.util.Locale.US, "%.1f", speedMbps)}Mbps" else ""
-            "${tpl.remark} | ${pingMs.roundToInt()}ms$speedPart"
-        } else {
-            tpl.remark
+        val remark = when {
+            !includeMetrics || remarkFormat == "plain" -> tpl.remark
+            remarkFormat == "compact" -> {
+                val spd = if (speedMbps > 0) " · ${String.format(Locale.US, "%.1f", speedMbps)}M" else ""
+                "$ip · ${pingMs.roundToInt()}ms$spd"
+            }
+            else -> {
+                val speedPart = if (speedMbps > 0) " | ${String.format(Locale.US, "%.1f", speedMbps)}Mbps" else ""
+                val jitterPart = if (jitterMs > 0) " | ±${jitterMs.roundToInt()}ms" else ""
+                val lossPart = if (lossPct > 0) " | L${lossPct}%" else ""
+                "${tpl.remark} | ${pingMs.roundToInt()}ms$jitterPart$lossPart$speedPart"
+            }
         }
         val encodedRemark = URLEncoder.encode(remark, "UTF-8")
-        return "vless://${tpl.uuid}@$formattedIp:${tpl.port}?${tpl.query}#$encodedRemark"
+        return "vless://${tpl.uuid}@$formattedIp:$effectivePort?$effectiveQuery#$encodedRemark"
     }
 
     private suspend fun testIpLatency(
@@ -247,12 +390,14 @@ object ScannerEngine {
             tls.outputStream.write(req.toByteArray(Charsets.US_ASCII))
             tls.outputStream.flush()
 
-            val buf = ByteArray(128)
+            val buf = ByteArray(1024)
             val read = tls.inputStream.read(buf)
             if (read > 0) {
                 val resp = String(buf, 0, read, Charsets.US_ASCII)
                 if (resp.contains("HTTP/")) {
-                    return@withContext LatencyResult(ip, (tlsMs * 10.0).roundToInt() / 10.0, family)
+                    val colo = CF_RAY_RE.find(resp)?.groupValues?.getOrNull(1)?.uppercase(Locale.US) ?: ""
+                    val status = HTTP_STATUS_RE.find(resp)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+                    return@withContext LatencyResult(ip, (tlsMs * 10.0).roundToInt() / 10.0, family, colo, status)
                 }
             }
         } catch (_: Exception) {
@@ -261,6 +406,32 @@ object ScannerEngine {
             try { rawSocket?.close() } catch (_: Exception) {}
         }
         null
+    }
+
+    private suspend fun measureStability(
+        sslContext: SSLContext,
+        ip: String,
+        port: Int,
+        sni: String,
+        host: String,
+        timeoutMs: Int,
+        initialPing: Double
+    ): StabilityResult {
+        val pings = mutableListOf(initialPing)
+        var fails = 0
+        repeat(2) {
+            val res = testIpLatency(sslContext, ip, port, sni, host, timeoutMs)
+            if (res != null) pings.add(res.pingMs) else fails++
+        }
+        val avg = (pings.average() * 10.0).roundToInt() / 10.0
+        val jitter = if (pings.size > 1) {
+            val diffs = (1 until pings.size).map { abs(pings[it] - pings[it - 1]) }
+            (diffs.average() * 10.0).roundToInt() / 10.0
+        } else {
+            0.0
+        }
+        val loss = ((fails * 100.0) / 3.0).roundToInt()
+        return StabilityResult(avg, jitter, loss)
     }
 
     private suspend fun testIpSpeed(
@@ -338,19 +509,148 @@ object ScannerEngine {
         0.0
     }
 
+    suspend fun probeSingleIp(paramsJson: String): JSONObject = withContext(Dispatchers.IO) {
+        try {
+            val params = JSONObject(paramsJson)
+            val ip = params.optString("ip", "").trim()
+            if (!isIpInCloudflareAllowlist(ip)) {
+                return@withContext JSONObject().put("type", "probeResult").put("ok", false).put("msg", "آیپی خارج از محدوده مجاز کلودفلر است.")
+            }
+            val tpl = parseVlessTemplate(params.optString("template", DEFAULT_TEMPLATE))
+            val portOverride = params.optInt("portOverride", 0)
+            val effectivePort = if (portOverride in ALLOWED_TLS_PORTS) portOverride else tpl.port
+            val fpOverride = params.optString("fpOverride", "")
+            val effectiveQuery = applyQueryOverrides(tpl.query, fpOverride)
+            val remarkFormat = params.optString("remarkFormat", "detailed")
+            val preset = params.optString("preset", "balanced")
+            val timeoutMs = params.optInt("timeout", 2200).coerceIn(1000, 4000)
+            val stabilityCheck = params.optBoolean("stabilityCheck", true)
+
+            val sslContext = createProbeSslContext()
+            val first = testIpLatency(sslContext, ip, effectivePort, tpl.sni, tpl.host, timeoutMs)
+                ?: return@withContext JSONObject().put("type", "probeResult").put("ok", false).put("msg", "آیپی پاسخ نداد یا TLS برقرار نشد.")
+
+            val stability = if (stabilityCheck) {
+                measureStability(sslContext, ip, effectivePort, tpl.sni, tpl.host, timeoutMs, first.pingMs)
+            } else {
+                StabilityResult(first.pingMs, 0.0, 0)
+            }
+            val mbps = testIpSpeed(sslContext, ip, effectivePort)
+            val score = calculateScore(stability.avgPing, mbps, stability.jitter, stability.loss, preset)
+            val item = ScoredResult(
+                ip = ip,
+                port = effectivePort,
+                family = first.family,
+                ping = stability.avgPing,
+                jitter = stability.jitter,
+                loss = stability.loss,
+                speed = mbps,
+                score = score,
+                colo = first.colo,
+                config = buildVlessConfig(
+                    tpl, effectivePort, effectiveQuery, ip, stability.avgPing, stability.jitter,
+                    stability.loss, mbps, remarkFormat != "plain", remarkFormat
+                ),
+                testedAt = nowIsoUtc()
+            )
+            JSONObject().put("type", "probeResult").put("ok", true).put("item", item.toJson())
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            JSONObject().put("type", "probeResult").put("ok", false).put("msg", e.message ?: "خطا در تست مجدد")
+        }
+    }
+
+    suspend fun scanFreeSni(paramsJson: String, emit: (JSONObject) -> Unit) = coroutineScope {
+        try {
+            val params = JSONObject(paramsJson)
+            val country = params.optString("country", "ALL").uppercase(Locale.US)
+            val portOverride = params.optInt("portOverride", 0)
+            val port = if (portOverride in ALLOWED_TLS_PORTS) portOverride else 443
+            val customRaw = params.optString("custom", "")
+
+            val hosts = LinkedHashSet<String>()
+            customRaw.split(Regex("[\\n,\\s;]+")).take(30).forEach { raw ->
+                val clean = raw.trim().lowercase(Locale.US)
+                if (clean.contains(".") && HOSTNAME_RE.matches(clean) && !clean.endsWith(".local")) {
+                    hosts.add(clean)
+                }
+            }
+            hosts.addAll(FREE_SNI_HOSTS)
+
+            val poolV4 = COUNTRY_V4[country] ?: CF_IPV4_CIDRS
+            val sslContext = createProbeSslContext()
+            emit(JSONObject().put("type", "sniStatus").put("msg", "در حال انتخاب آیپی سالم کلودفلر..."))
+            var edgeIp = ""
+            for (cand in generateRandomIps(poolV4, 10, 4)) {
+                if (testIpLatency(sslContext, cand, port, "speed.cloudflare.com", "speed.cloudflare.com", 1600) != null) {
+                    edgeIp = cand
+                    break
+                }
+            }
+            if (edgeIp.isEmpty()) edgeIp = "104.16.132.229"
+
+            emit(JSONObject().put("type", "sniStatus").put("msg", "تست زنده ${hosts.size} دامنه روی $edgeIp..."))
+            val sem = Semaphore(12)
+            val alive = AtomicInteger(0)
+            hosts.map { host ->
+                async {
+                    sem.withPermit {
+                        val res = testIpLatency(sslContext, edgeIp, port, host, host, 2200)
+                        if (res != null) {
+                            alive.incrementAndGet()
+                            val item = JSONObject()
+                                .put("host", host)
+                                .put("ping", res.pingMs)
+                                .put("colo", res.colo)
+                                .put("status", res.status)
+                            emit(JSONObject().put("type", "sniFound").put("item", item))
+                        }
+                    }
+                }
+            }.awaitAll()
+            emit(JSONObject().put("type", "sniDone").put("msg", "جست‌وجو تمام شد: ${alive.get()} دامنه سالم پیدا شد."))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            emit(JSONObject().put("type", "sniDone").put("msg", e.message ?: "خطا در تست SNI"))
+        }
+    }
+
     suspend fun runScan(paramsJson: String, emit: (JSONObject) -> Unit) = coroutineScope {
         val startedNs = System.nanoTime()
         try {
             val params = JSONObject(paramsJson)
             val templateStr = params.optString("template", DEFAULT_TEMPLATE)
             val mode = params.optString("mode", "auto")
+            val country = params.optString("country", "ALL").uppercase(Locale.US)
             val count = params.optInt("count", 300).coerceIn(30, 800)
             val topCount = params.optInt("top", 10).coerceIn(1, 30)
             val concurrency = params.optInt("concurrency", 40).coerceIn(10, 60)
             val timeoutMs = params.optInt("timeout", 2200).coerceIn(1000, 4000)
             val includeMetrics = params.optBoolean("includeMetrics", true)
+            val remarkFormat = params.optString("remarkFormat", "detailed")
+            val preset = params.optString("preset", "balanced")
+            val portOverride = params.optInt("portOverride", 0)
+            val fpOverride = params.optString("fpOverride", "")
+            val stabilityCheck = params.optBoolean("stabilityCheck", true)
+
+            val selectedV4 = mutableListOf<String>()
+            val selectedV6 = mutableListOf<String>()
+            val cidrsArr = params.optJSONArray("cidrs")
+            if (cidrsArr != null) {
+                for (i in 0 until cidrsArr.length()) {
+                    val c = cidrsArr.optString(i, "").trim()
+                    if (c in CF_IPV4_SET) selectedV4.add(c)
+                    if (c in CF_IPV6_SET) selectedV6.add(c)
+                }
+            }
+            val activeV4 = if (selectedV4.isNotEmpty()) selectedV4 else (COUNTRY_V4[country] ?: CF_IPV4_CIDRS)
+            val activeV6 = if (selectedV6.isNotEmpty()) selectedV6 else (COUNTRY_V6[country] ?: CF_IPV6_CIDRS)
 
             val tpl = parseVlessTemplate(templateStr)
+            val effectivePort = if (portOverride in ALLOWED_TLS_PORTS) portOverride else tpl.port
+            val effectiveQuery = applyQueryOverrides(tpl.query, fpOverride)
             val sslContext = createProbeSslContext()
             val sem = Semaphore(concurrency)
 
@@ -358,11 +658,11 @@ object ScannerEngine {
             val candidates: List<String> = when (mode) {
                 "auto" -> {
                     emit(JSONObject().put("type", "status").put("phase", "detect").put("msg", "در حال تشخیص پشتیبانی سیم‌کارت از IPv6..."))
-                    val probeV6 = generateRandomIps(CF_IPV6_CIDRS, 8, 6)
+                    val probeV6 = generateRandomIps(activeV6, 8, 6)
                     val probeResults = probeV6.map { ip ->
                         async {
                             sem.withPermit {
-                                testIpLatency(sslContext, ip, tpl.port, tpl.sni, tpl.host, 1600)
+                                testIpLatency(sslContext, ip, effectivePort, tpl.sni, tpl.host, 1600)
                             }
                         }
                     }.awaitAll()
@@ -371,17 +671,17 @@ object ScannerEngine {
                     if (v6Ok) {
                         emit(JSONObject().put("type", "status").put("ipv6Supported", true).put("msg", "IPv6 فعال است! اسکن ترکیبی آغاز شد..."))
                         val v4n = (count * 0.6).toInt()
-                        generateRandomIps(CF_IPV4_CIDRS, v4n, 4) + generateRandomIps(CF_IPV6_CIDRS, count - v4n, 6)
+                        generateRandomIps(activeV4, v4n, 4) + generateRandomIps(activeV6, count - v4n, 6)
                     } else {
                         emit(JSONObject().put("type", "status").put("ipv6Supported", false).put("msg", "IPv6 پاسخ نداد؛ تمرکز کامل روی IPv4..."))
-                        generateRandomIps(CF_IPV4_CIDRS, count, 4)
+                        generateRandomIps(activeV4, count, 4)
                     }
                 }
-                "ipv4" -> generateRandomIps(CF_IPV4_CIDRS, count, 4)
-                "ipv6" -> generateRandomIps(CF_IPV6_CIDRS, count, 6)
+                "ipv4" -> generateRandomIps(activeV4, count, 4)
+                "ipv6" -> generateRandomIps(activeV6, count, 6)
                 else -> {
                     val half = count / 2
-                    generateRandomIps(CF_IPV4_CIDRS, half, 4) + generateRandomIps(CF_IPV6_CIDRS, count - half, 6)
+                    generateRandomIps(activeV4, half, 4) + generateRandomIps(activeV6, count - half, 6)
                 }
             }
 
@@ -389,25 +689,33 @@ object ScannerEngine {
                 JSONObject()
                     .put("type", "status")
                     .put("phase", "stage1")
-                    .put("msg", "مرحله ۱ از ۲: تست پینگ و TLS روی ${candidates.size} آیپی...")
+                    .put("msg", "مرحله ۱ از ۲: تست پینگ و TLS روی پورت $effectivePort برای ${candidates.size} آیپی...")
             )
 
             val doneCount = AtomicInteger(0)
             val aliveCount = AtomicInteger(0)
+            val bestPingBits = java.util.concurrent.atomic.AtomicLong(java.lang.Double.doubleToLongBits(99999.0))
             val alive = java.util.Collections.synchronizedList(mutableListOf<LatencyResult>())
 
             candidates.map { ip ->
                 async {
                     sem.withPermit {
-                        val res = testIpLatency(sslContext, ip, tpl.port, tpl.sni, tpl.host, timeoutMs)
+                        val res = testIpLatency(sslContext, ip, effectivePort, tpl.sni, tpl.host, timeoutMs)
                         val d = doneCount.incrementAndGet()
                         val a = if (res != null) {
                             alive.add(res)
+                            while (true) {
+                                val prevBits = bestPingBits.get()
+                                val prevVal = java.lang.Double.longBitsToDouble(prevBits)
+                                if (res.pingMs >= prevVal) break
+                                if (bestPingBits.compareAndSet(prevBits, java.lang.Double.doubleToLongBits(res.pingMs))) break
+                            }
                             aliveCount.incrementAndGet()
                         } else {
                             aliveCount.get()
                         }
                         if (d % 5 == 0 || d == candidates.size) {
+                            val bp = java.lang.Double.longBitsToDouble(bestPingBits.get())
                             emit(
                                 JSONObject()
                                     .put("type", "progress")
@@ -415,6 +723,7 @@ object ScannerEngine {
                                     .put("done", d)
                                     .put("total", candidates.size)
                                     .put("alive", a)
+                                    .put("bestPing", if (bp < 99990.0) bp else 0.0)
                                     .put("currentIp", ip)
                             )
                         }
@@ -426,7 +735,7 @@ object ScannerEngine {
                 emit(
                     JSONObject()
                         .put("type", "done")
-                        .put("msg", "هیچ آیپی سالمی پیدا نشد. اگر حالت روی IPv6 بود، حالت خودکار یا IPv4 را امتحان کنید.")
+                        .put("msg", "هیچ آیپی سالمی پیدا نشد. پورت یا حالت IPv4 را امتحان کنید.")
                         .put("totalScanned", candidates.size)
                         .put("aliveCount", 0)
                         .put("elapsedMs", (System.nanoTime() - startedNs) / 1_000_000L)
@@ -442,11 +751,12 @@ object ScannerEngine {
                 JSONObject()
                     .put("type", "status")
                     .put("phase", "stage2")
-                    .put("msg", "مرحله ۲ از ۲: تست سرعت دانلود واقعی روی ${speedCandidates.size} آیپی برتر...")
+                    .put("msg", "مرحله ۲ از ۲: تست سرعت دانلود و پایداری روی ${speedCandidates.size} آیپی برتر...")
             )
 
             val scored = mutableListOf<ScoredResult>()
             var bestSpeed = 0.0
+            var bestPing = sortedAlive.first().pingMs
             for ((idx, cand) in speedCandidates.withIndex()) {
                 if (!currentCoroutineContext().isActive) return@coroutineScope
                 emit(
@@ -456,18 +766,34 @@ object ScannerEngine {
                         .put("done", idx)
                         .put("total", speedCandidates.size)
                         .put("alive", alive.size)
+                        .put("bestPing", bestPing)
+                        .put("bestSpeed", bestSpeed)
                         .put("currentIp", cand.ip)
                 )
-                val mbps = testIpSpeed(sslContext, cand.ip, tpl.port)
+                val stability = if (stabilityCheck) {
+                    measureStability(sslContext, cand.ip, effectivePort, tpl.sni, tpl.host, timeoutMs, cand.pingMs)
+                } else {
+                    StabilityResult(cand.pingMs, 0.0, 0)
+                }
+                val mbps = testIpSpeed(sslContext, cand.ip, effectivePort)
                 if (mbps > bestSpeed) bestSpeed = mbps
-                val score = ((mbps * 10.0 - cand.pingMs * 0.15) * 10.0).roundToInt() / 10.0
+                if (stability.avgPing < bestPing) bestPing = stability.avgPing
+                val score = calculateScore(stability.avgPing, mbps, stability.jitter, stability.loss, preset)
                 val item = ScoredResult(
                     ip = cand.ip,
+                    port = effectivePort,
                     family = cand.family,
-                    ping = cand.pingMs,
+                    ping = stability.avgPing,
+                    jitter = stability.jitter,
+                    loss = stability.loss,
                     speed = mbps,
                     score = score,
-                    config = buildVlessConfig(tpl, cand.ip, cand.pingMs, mbps, includeMetrics)
+                    colo = cand.colo,
+                    config = buildVlessConfig(
+                        tpl, effectivePort, effectiveQuery, cand.ip, stability.avgPing,
+                        stability.jitter, stability.loss, mbps, includeMetrics, remarkFormat
+                    ),
+                    testedAt = nowIsoUtc()
                 )
                 scored.add(item)
                 emit(JSONObject().put("type", "candidate").put("item", item.toJson()))
@@ -478,6 +804,7 @@ object ScannerEngine {
                         .put("done", idx + 1)
                         .put("total", speedCandidates.size)
                         .put("alive", alive.size)
+                        .put("bestPing", bestPing)
                         .put("bestSpeed", bestSpeed)
                 )
             }
