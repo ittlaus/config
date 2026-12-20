@@ -100,6 +100,16 @@ class MainActivity : AppCompatActivity() {
                 if (uri.scheme != "https" || uri.host != APP_ASSET_HOST) return null
 
                 val assetPath = uri.path.orEmpty().trimStart('/').ifBlank { "index.html" }
+                if (assetPath.contains("..") || assetPath.contains('\\')) {
+                    return WebResourceResponse(
+                        "text/plain",
+                        "UTF-8",
+                        400,
+                        "Bad Request",
+                        emptyMap(),
+                        "Invalid asset path".byteInputStream()
+                    )
+                }
                 val mimeType = when (assetPath.substringAfterLast('.', "").lowercase()) {
                     "css" -> "text/css"
                     "html" -> "text/html"
