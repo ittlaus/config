@@ -1,5 +1,5 @@
 import JSZip from 'jszip';
-import { ANDROID_V230_OVERRIDES } from './androidGenerated';
+import { ANDROID_V231_OVERRIDES } from './androidGenerated';
 
 function escapeKotlinString(value: string): string {
   return value
@@ -62,8 +62,8 @@ android {
         applicationId = "com.fazel.rezazadeh"
         minSdk = 24
         targetSdk = 34
-        versionCode = 5
-        versionName = "2.3.0"
+        versionCode = 6
+        versionName = "2.3.1"
     }
 
     signingConfigs {
@@ -1239,7 +1239,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: Cloudflare Scanner & Xray VPN v2.3.0 (com.fazel.rezazadeh)
+          name: Cloudflare Scanner & Xray VPN v2.3.1 (com.fazel.rezazadeh)
           prerelease: false
           make_latest: true
           files: |
@@ -1250,7 +1250,7 @@ jobs:
           GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
 `,
 
-    'README.md': `# اسکنر کلودفلر و VPN Xray v2.3.0 (\`com.fazel.rezazadeh\`)
+    'README.md': `# اسکنر کلودفلر و VPN Xray v2.3.1 (\`com.fazel.rezazadeh\`)
 
 پروژه اندروید شامل رابط فعلی اسکنر و VPN، خلاصه نتایج، Kotlin و WebView بومی با شناسه بسته \`com.fazel.rezazadeh\`، آماده انتشار در **مایکت (APK)** و **گوگل پلی (AAB)**.
 
@@ -1268,9 +1268,9 @@ jobs:
 - \`app-release.aab\`: آپلود در **Google Play Console**
 `,
   };
-  Object.assign(files, ANDROID_V230_OVERRIDES);
+  Object.assign(files, ANDROID_V231_OVERRIDES);
   files['app/src/main/java/com/fazel/rezazadeh/ScannerEngine.kt'] =
-    ANDROID_V230_OVERRIDES['app/src/main/java/com/fazel/rezazadeh/ScannerEngine.kt'].replace(
+    ANDROID_V231_OVERRIDES['app/src/main/java/com/fazel/rezazadeh/ScannerEngine.kt'].replace(
       'const val DEFAULT_TEMPLATE = "vless://00000000-0000-0000-0000-000000000000@example.com:443?encryption=none&security=tls&type=ws#example"',
       `const val DEFAULT_TEMPLATE = "${safeTemplate}"`,
     );

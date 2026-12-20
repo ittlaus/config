@@ -76,7 +76,7 @@ export function LocalRunnerPanel({
               پیشنهادی برای اسکن واقعی روی سیم‌کارت (بدون Termux)
             </p>
             <h2 className="mt-1 text-lg font-semibold text-white">
-              اپلیکیشن اندروید نسخه ۲.۳ (APK) با اسکنر بومی + VPN داخلی Xray
+              اپلیکیشن اندروید نسخه ۲.۳.۱ (APK) با اسکنر بومی + VPN داخلی Xray
             </h2>
             <p className="mt-1.5 text-sm leading-relaxed text-[#94A3B8]">
               نسخه ۲.۳ شامل رابط کامل اسکنر و VPN، خلاصه نتایج، اتصال Xray، سنجش Jitter و Packet Loss، اشتراک Base64 و اسکن مستقیم روی اینترنت سیم‌کارت.

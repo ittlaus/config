@@ -68,14 +68,18 @@ jobs:
       - name: Decode release keystore (optional)
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/upload-keystore.jks"
-            echo "KEYSTORE_FILE=$RUNNER_TEMP/upload-keystore.jks" >> "$GITHUB_ENV"
-            echo "Release keystore decoded successfully."
-          else
-            echo "KEYSTORE_BASE64 not set; building unsigned release APK/AAB."
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::Stable release signing is required. Configure KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD."
+            exit 1
           fi
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/upload-keystore.jks"
+          test -s "$RUNNER_TEMP/upload-keystore.jks"
+          echo "KEYSTORE_FILE=$RUNNER_TEMP/upload-keystore.jks" >> "$GITHUB_ENV"
+          echo "Release keystore decoded successfully."
 
       - name: Build Debug APK + Release APK (Myket) + Release AAB (Google Play)
         working-directory: android
@@ -93,6 +97,10 @@ jobs:
           "$BUILD_TOOLS/zipalign" -c 4 "$APK"
           "$BUILD_TOOLS/apksigner" verify --verbose "$APK"
           "$BUILD_TOOLS/aapt" dump badging "$APK" | head -n 15
+          RELEASE_APK="android/app/build/outputs/apk/release/app-release.apk"
+          test -s "$RELEASE_APK"
+          "$BUILD_TOOLS/zipalign" -c 4 "$RELEASE_APK"
+          "$BUILD_TOOLS/apksigner" verify --verbose "$RELEASE_APK"
 
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v7
@@ -112,14 +120,14 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: v2.3.0
-          name: Cloudflare Scanner & Xray VPN v2.3.0 (com.fazel.rezazadeh)
+          tag_name: v2.3.1
+          name: Cloudflare Scanner & Xray VPN v2.3.1 (com.fazel.rezazadeh)
           body: |
-            Android release v2.3.0.
+            Android release v2.3.1.
 
-            - `app-debug.apk` is debug-key signed and intended for direct testing/install.
-            - Store APK/AAB files are signed only when the repository release-keystore secrets are configured.
-            - “Build Scan: Not published” is Gradle's optional Build Scan report status; it does not mean this GitHub Release or its APK artifacts were not published.
+            - `app-debug.apk` and `app-release.apk` use the same stable upload keystore.
+            - Future releases can be installed as updates only while they keep the same signing certificate.
+            - “Build Scan: Not published” is optional and does not affect APK/AAB publishing.
           prerelease: false
           make_latest: true
           files: |
@@ -135,9 +143,9 @@ jobs:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
           {
-            echo "## Android v2.3.0 release"
-            echo "- GitHub Release: https://github.com/${GITHUB_REPOSITORY}/releases/tag/v2.3.0"
-            echo "- Installable test build: \`app-debug.apk\` (debug key signed)."
+            echo "## Android v2.3.1 release"
+            echo "- GitHub Release: https://github.com/${GITHUB_REPOSITORY}/releases/tag/v2.3.1"
+            echo "- Installable test build: \`app-debug.apk\` (stable upload keystore signed)."
             echo "- Gradle Build Scan is optional and was not published; this does not affect the GitHub Release."
             if [ -n "${KEYSTORE_BASE64:-}" ]; then
               echo "- Store release signing key was configured."

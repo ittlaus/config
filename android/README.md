@@ -1,4 +1,4 @@
-# اسکنر کلودفلر و VPN Xray v2.3.0 (`com.fazel.rezazadeh`)
+# اسکنر کلودفلر و VPN Xray v2.3.1 (`com.fazel.rezazadeh`)
 
 پروژه اندروید شامل رابط فعلی اسکنر و VPN، خلاصه نتایج، Kotlin و WebView بومی با شناسه بسته `com.fazel.rezazadeh`، آماده انتشار در **مایکت (APK)** و **گوگل پلی (AAB)**.
 

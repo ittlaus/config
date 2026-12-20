@@ -11,8 +11,8 @@ android {
         applicationId = "com.fazel.rezazadeh"
         minSdk = 24
         targetSdk = 34
-        versionCode = 5
-        versionName = "2.3.0"
+        versionCode = 6
+        versionName = "2.3.1"
     }
 
     androidResources {
@@ -20,18 +20,28 @@ android {
     }
 
     signingConfigs {
-        getByName("debug") {
-            enableV1Signing = true
-            enableV2Signing = true
-            enableV3Signing = true
-        }
         val keystorePath = System.getenv("KEYSTORE_FILE")
         if (!keystorePath.isNullOrBlank() && file(keystorePath).exists()) {
-            create("release") {
+            val stableSigning = create("release") {
                 storeFile = file(keystorePath)
                 storePassword = System.getenv("KEYSTORE_PASSWORD") ?: ""
                 keyAlias = System.getenv("KEY_ALIAS") ?: ""
                 keyPassword = System.getenv("KEY_PASSWORD") ?: ""
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+            getByName("debug") {
+                storeFile = stableSigning.storeFile
+                storePassword = stableSigning.storePassword
+                keyAlias = stableSigning.keyAlias
+                keyPassword = stableSigning.keyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        } else {
+            getByName("debug") {
                 enableV1Signing = true
                 enableV2Signing = true
                 enableV3Signing = true
