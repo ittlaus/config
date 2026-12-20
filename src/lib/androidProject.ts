@@ -999,11 +999,11 @@ android.nonTransitiveRClass=true
 }
 
 android {
-    namespace = "com.devcop.cfscanner"
+    namespace = "com.fazel.rezazadeh"
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.devcop.cfscanner"
+        applicationId = "com.fazel.rezazadeh"
         minSdk = 24
         targetSdk = 34
         versionCode = 3
@@ -1016,6 +1016,18 @@ android {
             enableV2Signing = true
             enableV3Signing = true
         }
+        val keystorePath = System.getenv("KEYSTORE_FILE")
+        if (!keystorePath.isNullOrBlank() && file(keystorePath).exists()) {
+            create("release") {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("KEYSTORE_PASSWORD") ?: ""
+                keyAlias = System.getenv("KEY_ALIAS") ?: ""
+                keyPassword = System.getenv("KEY_PASSWORD") ?: ""
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
     }
 
     buildTypes {
@@ -1024,6 +1036,9 @@ android {
         }
         release {
             isMinifyEnabled = false
+            signingConfigs.findByName("release")?.let {
+                signingConfig = it
+            }
         }
     }
 
@@ -1087,7 +1102,7 @@ dependencies {
 </resources>
 `,
 
-    'app/src/main/java/com/devcop/cfscanner/ScannerEngine.kt': `package com.devcop.cfscanner
+    'app/src/main/java/com/fazel/rezazadeh/ScannerEngine.kt': `package com.fazel.rezazadeh
 
 import android.net.Uri
 import kotlinx.coroutines.CancellationException
@@ -1925,7 +1940,7 @@ object ScannerEngine {
 }
 `,
 
-    'app/src/main/java/com/devcop/cfscanner/MainActivity.kt': `package com.devcop.cfscanner
+    'app/src/main/java/com/fazel/rezazadeh/MainActivity.kt': `package com.fazel.rezazadeh
 
 import android.annotation.SuppressLint
 import android.content.ClipData
@@ -2094,7 +2109,7 @@ class MainActivity : AppCompatActivity() {
 
     'app/src/main/assets/scanner.html': buildScannerAssetHtml(templateUrl),
 
-    '.github/workflows/build-apk.yml': `name: Build Android APK
+    '.github/workflows/build-apk.yml': `name: Build Android APK & AAB (Google Play / Myket)
 
 on:
   push:
@@ -2122,8 +2137,24 @@ jobs:
         with:
           gradle-version: "8.7"
 
-      - name: Build debug APK
-        run: gradle assembleDebug --no-daemon
+      - name: Decode release keystore (optional)
+        env:
+          KEYSTORE_BASE64: \${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/upload-keystore.jks"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/upload-keystore.jks" >> "$GITHUB_ENV"
+            echo "Release keystore decoded successfully."
+          else
+            echo "KEYSTORE_BASE64 not set; building unsigned release APK/AAB."
+          fi
+
+      - name: Build Debug APK + Release APK (Myket) + Release AAB (Google Play)
+        env:
+          KEYSTORE_PASSWORD: \${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: \${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: \${{ secrets.KEY_PASSWORD }}
+        run: gradle assembleDebug assembleRelease bundleRelease --no-daemon
 
       - name: Verify APK integrity and signature
         run: |
@@ -2134,41 +2165,52 @@ jobs:
           "$BUILD_TOOLS/apksigner" verify --verbose "$APK"
           "$BUILD_TOOLS/aapt" dump badging "$APK" | head -n 15
 
-      - name: Upload APK artifact
+      - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: cloudflare-vless-scanner-apk
+          name: fazel-rezazadeh-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload Google Play AAB & Myket Release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: fazel-rezazadeh-store-bundles
+          path: |
+            app/build/outputs/bundle/release/*.aab
+            app/build/outputs/apk/release/*.apk
 
       - name: Publish direct APK release
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: Cloudflare VLESS Scanner APK v2.0.0
+          name: Cloudflare Scanner v2.1.0 (com.fazel.rezazadeh)
           prerelease: false
           make_latest: true
-          files: app/build/outputs/apk/debug/app-debug.apk
+          files: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/bundle/release/*.aab
+            app/build/outputs/apk/release/*.apk
         env:
           GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
 `,
 
-    'README.md': `# اسکنر مستقیم کلودفلر برای اندروید v2.0.0 (بدون Termux)
+    'README.md': `# اسکنر کلودفلر v2.1.0 (\`com.fazel.rezazadeh\`)
 
-این پروژه یک اپلیکیشن کامل اندروید (Kotlin + Coroutines + WebView بومی) است که مستقیماً روی **اینترنت سیم‌کارت یا وای‌فای گوشی** با سوکت واقعی \`SSLSocket + SNI\` اسکن انجام می‌دهد و نیازی به Termux یا سرور خارجی ندارد.
+پروژه کامل اندروید (Kotlin + Coroutines + WebView بومی) با شناسه بسته \`com.fazel.rezazadeh\`، آماده نصب مستقیم، انتشار در **مایکت (APK)** و **گوگل پلی (AAB)**.
 
-## ساخت فایل APK آماده نصب (رایگان و بدون نیاز به Android Studio)
+## امضای نسخه انتشار (Release Keystore) در GitHub Secrets
 
-1. یک مخزن (Repository) جدید در **GitHub** بسازید.
-2. تمام فایل‌ها و پوشه‌های داخل این ZIP (شامل پوشه مخفی \`.github/workflows/build-apk.yml\`) را در مخزن آپلود کنید.
-3. وارد تب **Actions** یا بخش **Releases** در GitHub شوید و فایل مستقیم \`app-debug.apk\` را دانلود و روی گوشی نصب کنید.
+برای دریافت فایل‌های امضاشده رسمی (لازم برای آپلود در مایکت و گوگل پلی)، در تنظیمات مخزن GitHub بخش **Secrets → Actions** این ۴ متغیر را تعریف کنید:
+- \`KEYSTORE_BASE64\`: محتوای base64 فایل \`.jks\` شما
+- \`KEYSTORE_PASSWORD\`: رمز keystore
+- \`KEY_ALIAS\`: نام alias کلید
+- \`KEY_PASSWORD\`: رمز کلید
 
-## قابلیت‌های نسخه v2.0.0
-- تشخیص خودکار IPv6 روی سیم‌کارت و اسکن ترکیبی IPv4/IPv6
-- تست واقعی TLS + SNI، سنجش **Jitter** و **Packet Loss** و سرعت دانلود روی \`speed.cloudflare.com\`
-- پشتیبانی از پورت‌های TLS دلخواه کلودفلر (\`443, 2053, 2083, 2087, 2096, 8443\`) و Fingerprint (\`uTLS\`)
-- امتیازدهی هوشمند (متعادل / پینگ و پایداری / حداکثر سرعت) و فرمت نام‌گذاری دلخواه
-- انتخاب موردی، نشان‌کردن (Pin)، تست مجدد تک‌آیپی، اشتراک‌گذاری مستقیم، خروجی **Base64** و ذخیره خودکار تنظیمات و نتایج
+پس از اجرای Actions، در بخش **Releases** این خروجی‌ها تولید می‌شوند:
+- \`app-debug.apk\`: نصب مستقیم روی گوشی
+- \`app-release.apk\`: آپلود در پنل توسعه‌دهندگان **مایکت**
+- \`app-release.aab\`: آپلود در **Google Play Console**
 `,
   };
 }

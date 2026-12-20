@@ -1,4 +1,4 @@
-package com.devcop.cfscanner
+package com.fazel.rezazadeh
 
 import android.net.Uri
 import kotlinx.coroutines.CancellationException
@@ -39,7 +39,7 @@ import kotlin.math.roundToInt
 import kotlin.random.Random
 
 object ScannerEngine {
-    const val DEFAULT_TEMPLATE = "vless://5cb9a8d2-0e5b-46f6-8b0a-f605d1971761@[2a06:98c1:3100::fdc5]:443?path=%2Fstream%2FDEVCOP%2Ff605d1971761%3Fed%3D2048&security=tls&encryption=none&insecure=0&host=muro-xp6d.tafe-fpgx46.workers.dev&fp=android&type=ws&allowInsecure=0&sni=muro-xp6d.tafe-fpgx46.workers.dev#Dev.Cop+%7C+CF-Direct+%7C+fazel"
+    const val DEFAULT_TEMPLATE = "vless://00000000-0000-0000-0000-000000000000@example.com:443?encryption=none&security=tls&type=ws#example"
 
     private val HOSTNAME_RE = Regex("^[a-zA-Z0-9]([a-zA-Z0-9.-]{0,251}[a-zA-Z0-9])?$")
 

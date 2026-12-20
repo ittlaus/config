@@ -1,4 +1,4 @@
-package com.devcop.cfscanner
+package com.fazel.rezazadeh
 
 import android.annotation.SuppressLint
 import android.content.ClipData

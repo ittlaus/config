@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-    namespace = "com.devcop.cfscanner"
+    namespace = "com.fazel.rezazadeh"
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.devcop.cfscanner"
+        applicationId = "com.fazel.rezazadeh"
         minSdk = 24
         targetSdk = 34
         versionCode = 3
@@ -21,6 +21,18 @@ android {
             enableV2Signing = true
             enableV3Signing = true
         }
+        val keystorePath = System.getenv("KEYSTORE_FILE")
+        if (!keystorePath.isNullOrBlank() && file(keystorePath).exists()) {
+            create("release") {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("KEYSTORE_PASSWORD") ?: ""
+                keyAlias = System.getenv("KEY_ALIAS") ?: ""
+                keyPassword = System.getenv("KEY_PASSWORD") ?: ""
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
     }
 
     buildTypes {
@@ -29,6 +41,9 @@ android {
         }
         release {
             isMinifyEnabled = false
+            signingConfigs.findByName("release")?.let {
+                signingConfig = it
+            }
         }
     }
 

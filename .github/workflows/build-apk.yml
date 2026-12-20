@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build Android APK & AAB (Google Play / Myket)
 
 on:
   push:
@@ -26,9 +26,25 @@ jobs:
         with:
           gradle-version: "8.7"
 
-      - name: Build debug APK
+      - name: Decode release keystore (optional)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/upload-keystore.jks"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/upload-keystore.jks" >> "$GITHUB_ENV"
+            echo "Release keystore decoded successfully."
+          else
+            echo "KEYSTORE_BASE64 not set; building unsigned release APK/AAB."
+          fi
+
+      - name: Build Debug APK + Release APK (Myket) + Release AAB (Google Play)
         working-directory: android
-        run: gradle assembleDebug --no-daemon
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: gradle assembleDebug assembleRelease bundleRelease --no-daemon
 
       - name: Verify APK integrity and signature
         run: |
@@ -39,20 +55,31 @@ jobs:
           "$BUILD_TOOLS/apksigner" verify --verbose "$APK"
           "$BUILD_TOOLS/aapt" dump badging "$APK" | head -n 15
 
-      - name: Upload APK artifact
+      - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: cloudflare-vless-scanner-apk
+          name: fazel-rezazadeh-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
 
-      - name: Publish direct APK release
+      - name: Upload Google Play AAB & Myket Release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: fazel-rezazadeh-store-bundles
+          path: |
+            android/app/build/outputs/bundle/release/*.aab
+            android/app/build/outputs/apk/release/*.apk
+
+      - name: Publish direct APK & store bundles release
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: Cloudflare VLESS Scanner APK
+          name: Cloudflare Scanner v2.1.0 (com.fazel.rezazadeh)
           prerelease: false
           make_latest: true
-          files: android/app/build/outputs/apk/debug/app-debug.apk
+          files: |
+            android/app/build/outputs/apk/debug/app-debug.apk
+            android/app/build/outputs/bundle/release/*.aab
+            android/app/build/outputs/apk/release/*.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
