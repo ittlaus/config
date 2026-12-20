@@ -130,14 +130,32 @@ jobs:
           RELEASE_APK="android/app/build/outputs/apk/release/app-release.apk"
           DEBUG_APK="android/app/build/outputs/apk/debug/app-debug.apk"
           RELEASE_AAB="android/app/build/outputs/bundle/release/app-release.aab"
-          test -s "$RELEASE_APK"
-          test -s "$DEBUG_APK"
-          test -s "$RELEASE_AAB"
-          "$BUILD_TOOLS/zipalign" -c 4 "$DEBUG_APK"
-          "$BUILD_TOOLS/apksigner" verify --verbose "$DEBUG_APK"
+          for artifact in "$RELEASE_APK" "$DEBUG_APK" "$RELEASE_AAB"; do
+            if [ ! -s "$artifact" ]; then
+              echo "::error::Expected build artifact is missing or empty: $artifact"
+              exit 1
+            fi
+            printf 'Found build artifact: %s (%s bytes)\n' "$artifact" "$(stat -c '%s' "$artifact")"
+          done
+
+          if ! "$BUILD_TOOLS/zipalign" -c 4 "$DEBUG_APK"; then
+            echo "::error::Debug APK is not zip-aligned."
+            exit 1
+          fi
+          if ! "$BUILD_TOOLS/apksigner" verify --verbose "$DEBUG_APK"; then
+            echo "::error::Debug APK signature verification failed."
+            exit 1
+          fi
+
           if [ "${RELEASE_SIGNED:-false}" = "true" ]; then
-            "$BUILD_TOOLS/zipalign" -c 4 "$RELEASE_APK"
-            "$BUILD_TOOLS/apksigner" verify --verbose "$RELEASE_APK"
+            if ! "$BUILD_TOOLS/zipalign" -c 4 "$RELEASE_APK"; then
+              echo "::error::Release APK is not zip-aligned."
+              exit 1
+            fi
+            if ! "$BUILD_TOOLS/apksigner" verify --verbose "$RELEASE_APK"; then
+              echo "::error::Release APK signature verification failed."
+              exit 1
+            fi
             BADGING="$("$BUILD_TOOLS/aapt" dump badging "$RELEASE_APK")"
             printf '%s\n' "$BADGING" | head -n 15
             if grep -q "application-debuggable" <<<"$BADGING"; then
