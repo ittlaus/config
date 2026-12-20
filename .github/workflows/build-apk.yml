@@ -146,9 +146,19 @@ jobs:
             fi
           else
             ALIGNED_APK="$RUNNER_TEMP/app-release-aligned.apk"
-            "$BUILD_TOOLS/zipalign" -f -p 4 "$RELEASE_APK" "$ALIGNED_APK"
+            if ! "$BUILD_TOOLS/zipalign" -f 4 "$RELEASE_APK" "$ALIGNED_APK"; then
+              echo "::error::Could not align the unsigned release APK."
+              exit 1
+            fi
+            if [ ! -s "$ALIGNED_APK" ]; then
+              echo "::error::zipalign did not produce the expected output APK."
+              exit 1
+            fi
             mv "$ALIGNED_APK" "$RELEASE_APK"
-            "$BUILD_TOOLS/zipalign" -c 4 "$RELEASE_APK"
+            if ! "$BUILD_TOOLS/zipalign" -c 4 "$RELEASE_APK"; then
+              echo "::error::The unsigned release APK is not zip-aligned."
+              exit 1
+            fi
             echo "::warning::Release APK and AAB are unsigned and cannot be published to app stores."
           fi
 
