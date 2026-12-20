@@ -71,13 +71,17 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           set -euo pipefail
+          mark_unsigned() {
+            echo "RELEASE_SIGNED=false" >> "$GITHUB_ENV"
+            echo "ARTIFACT_SUFFIX=unsigned" >> "$GITHUB_ENV"
+            echo "::warning::$1"
+          }
+
           if [ -z "${KEYSTORE_BASE64:-}" ] &&
              [ -z "${KEYSTORE_PASSWORD:-}" ] &&
              [ -z "${KEY_ALIAS:-}" ] &&
              [ -z "${KEY_PASSWORD:-}" ]; then
-            echo "RELEASE_SIGNED=false" >> "$GITHUB_ENV"
-            echo "ARTIFACT_SUFFIX=unsigned" >> "$GITHUB_ENV"
-            echo "::warning::Release signing secrets are not configured. Building unsigned artifacts; these will not be published as a GitHub release."
+            mark_unsigned "Release signing secrets are not configured. Building unsigned artifacts; these will not be published as a GitHub release."
             exit 0
           fi
 
@@ -85,25 +89,25 @@ jobs:
              [ -z "${KEYSTORE_PASSWORD:-}" ] ||
              [ -z "${KEY_ALIAS:-}" ] ||
              [ -z "${KEY_PASSWORD:-}" ]; then
-            echo "::error::Signing secrets are only partially configured. Set all four secrets or remove all four to build unsigned artifacts."
-            exit 1
+            mark_unsigned "Signing secrets are only partially configured. Set all four secrets to produce signed artifacts; this run will build unsigned artifacts and will not publish a GitHub release."
+            exit 0
           fi
 
           KS_FILE="$RUNNER_TEMP/upload-keystore.jks"
           if ! printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KS_FILE"; then
-            echo "::error::KEYSTORE_BASE64 is not valid base64."
-            exit 1
+            mark_unsigned "KEYSTORE_BASE64 is not valid base64. This run will build unsigned artifacts and will not publish a GitHub release."
+            exit 0
           fi
 
           if [ ! -s "$KS_FILE" ] ||
              ! keytool -list -keystore "$KS_FILE" -storepass "$KEYSTORE_PASSWORD" >/dev/null 2>&1; then
-            echo "::error::The keystore could not be opened. Verify KEYSTORE_BASE64 and KEYSTORE_PASSWORD."
-            exit 1
+            mark_unsigned "The keystore could not be opened. Verify KEYSTORE_BASE64 and KEYSTORE_PASSWORD; this run will build unsigned artifacts and will not publish a GitHub release."
+            exit 0
           fi
 
           if ! keytool -list -keystore "$KS_FILE" -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" >/dev/null 2>&1; then
-            echo "::error::KEY_ALIAS '$KEY_ALIAS' was not found in the keystore."
-            exit 1
+            mark_unsigned "KEY_ALIAS was not found in the keystore. Verify KEY_ALIAS; this run will build unsigned artifacts and will not publish a GitHub release."
+            exit 0
           fi
 
           echo "KEYSTORE_FILE=$KS_FILE" >> "$GITHUB_ENV"
