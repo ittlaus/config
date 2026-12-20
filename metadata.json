@@ -1,0 +1,6 @@
+{
+  "name": "اسکنر هوشمند کلودفلر | VLESS",
+  "description": "اسکنر دو مرحله‌ای آیپی تمیز کلودفلر (IPv4 و IPv6) با تست واقعی TLS + SNI و سرعت دانلود، تولید کانفیگ آماده v2rayNG و دریافت اسکریپت محلی Termux.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
