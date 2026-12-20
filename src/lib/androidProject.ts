@@ -718,7 +718,9 @@ object ScannerEngine {
             val tls = sslContext.socketFactory.createSocket(s, sni, port, true) as SSLSocket
             sslSocket = tls
             val params = tls.sslParameters
-            params.serverNames = listOf(SNIHostName(sni))
+            if (sni.any { it.isLetter() }) {
+                params.serverNames = listOf(SNIHostName(sni))
+            }
             tls.sslParameters = params
             tls.startHandshake()
 
@@ -1018,6 +1020,7 @@ import org.json.JSONObject
 class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    @Volatile
     private var scanJob: Job? = null
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -1059,18 +1062,22 @@ class MainActivity : AppCompatActivity() {
     inner class AndroidScannerBridge {
         @JavascriptInterface
         fun startScan(paramsJson: String) {
-            scanJob?.cancel()
-            scanJob = scope.launch {
-                ScannerEngine.runScan(paramsJson) { event ->
-                    emitToWeb(event)
+            runOnUiThread {
+                scanJob?.cancel()
+                scanJob = scope.launch {
+                    ScannerEngine.runScan(paramsJson) { event ->
+                        emitToWeb(event)
+                    }
                 }
             }
         }
 
         @JavascriptInterface
         fun stopScan() {
-            scanJob?.cancel()
-            scanJob = null
+            runOnUiThread {
+                scanJob?.cancel()
+                scanJob = null
+            }
         }
 
         @JavascriptInterface

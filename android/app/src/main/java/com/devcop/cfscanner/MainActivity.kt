@@ -23,6 +23,7 @@ import org.json.JSONObject
 class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    @Volatile
     private var scanJob: Job? = null
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -64,18 +65,22 @@ class MainActivity : AppCompatActivity() {
     inner class AndroidScannerBridge {
         @JavascriptInterface
         fun startScan(paramsJson: String) {
-            scanJob?.cancel()
-            scanJob = scope.launch {
-                ScannerEngine.runScan(paramsJson) { event ->
-                    emitToWeb(event)
+            runOnUiThread {
+                scanJob?.cancel()
+                scanJob = scope.launch {
+                    ScannerEngine.runScan(paramsJson) { event ->
+                        emitToWeb(event)
+                    }
                 }
             }
         }
 
         @JavascriptInterface
         fun stopScan() {
-            scanJob?.cancel()
-            scanJob = null
+            runOnUiThread {
+                scanJob?.cancel()
+                scanJob = null
+            }
         }
 
         @JavascriptInterface

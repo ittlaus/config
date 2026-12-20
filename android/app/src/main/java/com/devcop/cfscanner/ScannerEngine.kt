@@ -235,7 +235,9 @@ object ScannerEngine {
             val tls = sslContext.socketFactory.createSocket(s, sni, port, true) as SSLSocket
             sslSocket = tls
             val params = tls.sslParameters
-            params.serverNames = listOf(SNIHostName(sni))
+            if (sni.any { it.isLetter() }) {
+                params.serverNames = listOf(SNIHostName(sni))
+            }
             tls.sslParameters = params
             tls.startHandshake()
 
