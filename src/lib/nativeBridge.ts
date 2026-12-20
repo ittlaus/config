@@ -70,6 +70,7 @@ export interface InstalledAppInfo {
 
 export interface NativeAndroidScannerBridge {
   startScan: (paramsJson: string) => void;
+  startSniScan?: (paramsJson: string) => void;
   stopScan: () => void;
   copyText?: (text: string) => boolean;
   shareText?: (text: string) => boolean;

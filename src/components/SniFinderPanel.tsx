@@ -18,6 +18,7 @@ import {
   type SniCategory,
   type SniProbeResult,
 } from '../lib/vless';
+import { isNativeAndroidScanner } from '../lib/nativeBridge';
 
 interface SniFinderPanelProps {
   currentSni: string;
@@ -90,6 +91,7 @@ export function SniFinderPanel({
   const [copiedHost, setCopiedHost] = useState<string | null>(null);
 
   const esRef = useRef<EventSource | null>(null);
+  const nativeSniHandlerRef = useRef<((raw: string) => void) | null>(null);
   const startRef = useRef(0);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -110,6 +112,11 @@ export function SniFinderPanel({
 
   const stopScan = useCallback(
     (msg?: string) => {
+      if (nativeSniHandlerRef.current) {
+        window.AndroidScanner?.stopScan();
+        delete window.__onNativeScanEvent;
+        nativeSniHandlerRef.current = null;
+      }
       if (esRef.current) {
         esRef.current.close();
         esRef.current = null;
@@ -124,6 +131,13 @@ export function SniFinderPanel({
   useEffect(() => {
     return () => {
       if (esRef.current) esRef.current.close();
+      if (
+        nativeSniHandlerRef.current &&
+        window.__onNativeScanEvent === nativeSniHandlerRef.current
+      ) {
+        window.AndroidScanner?.stopScan();
+        delete window.__onNativeScanEvent;
+      }
       stopTimer();
     };
   }, [stopTimer]);
@@ -137,6 +151,10 @@ export function SniFinderPanel({
     if (esRef.current) {
       esRef.current.close();
       esRef.current = null;
+    }
+    if (nativeSniHandlerRef.current) {
+      delete window.__onNativeScanEvent;
+      nativeSniHandlerRef.current = null;
     }
     stopTimer();
 
@@ -153,6 +171,76 @@ export function SniFinderPanel({
     timerRef.current = setInterval(() => {
       setElapsedMs(Math.round(performance.now() - startRef.current));
     }, 250);
+
+    if (isNativeAndroidScanner() && window.AndroidScanner?.startSniScan) {
+      let nativeEdgeIp = '';
+      const handler = (raw: string) => {
+        try {
+          const data = JSON.parse(raw) as {
+            type?: string;
+            msg?: string;
+            edgeIp?: string;
+            done?: number;
+            total?: number;
+            item?: { host?: string; ping?: number; colo?: string; status?: number | null };
+          };
+          if (data.type === 'sniStatus') {
+            if (data.msg) setStatusMsg(data.msg);
+            if (data.edgeIp) {
+              nativeEdgeIp = data.edgeIp;
+              setEdgeIp(data.edgeIp);
+            }
+            if (typeof data.total === 'number') setTotalCount(data.total);
+          } else if (data.type === 'sniProgress') {
+            if (typeof data.done === 'number') setDoneCount(data.done);
+            if (typeof data.total === 'number') setTotalCount(data.total);
+          } else if (data.type === 'sniFound' && data.item?.host) {
+            const ping = Number.isFinite(data.item.ping) ? Number(data.item.ping) : 0;
+            const item: SniProbeResult = {
+              host: data.item.host,
+              category: category === 'all' ? 'cloudflare' : category,
+              resolvedIp: nativeEdgeIp,
+              isCloudflare: true,
+              cfTlsOk: true,
+              directTlsOk: false,
+              httpStatus: typeof data.item.status === 'number' ? data.item.status : null,
+              ping,
+              tlsVersion: '',
+              server: 'Cloudflare',
+              colo: data.item.colo || '',
+              country: '',
+              score: Math.max(1, 1000 - ping),
+            };
+            setResults((prev) => {
+              const next = prev.filter((result) => result.host !== item.host);
+              next.push(item);
+              next.sort((a, b) => b.score - a.score || a.ping - b.ping);
+              return next;
+            });
+          } else if (data.type === 'sniDone') {
+            stopTimer();
+            setIsScanning(false);
+            setElapsedMs(Math.round(performance.now() - startRef.current));
+            setStatusMsg(data.msg || 'اسکن SNI با موفقیت پایان یافت.');
+            if (data.msg?.startsWith('خطا')) setErrorMsg(data.msg);
+            nativeSniHandlerRef.current = null;
+            delete window.__onNativeScanEvent;
+          }
+        } catch {
+          // Ignore malformed native scanner events.
+        }
+      };
+      nativeSniHandlerRef.current = handler;
+      window.__onNativeScanEvent = handler;
+      window.AndroidScanner.startSniScan(
+        JSON.stringify({
+          country,
+          portOverride: port,
+          custom: customDomains.trim(),
+        }),
+      );
+      return;
+    }
 
     const params = new URLSearchParams({
       category,

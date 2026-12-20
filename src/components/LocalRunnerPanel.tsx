@@ -76,10 +76,10 @@ export function LocalRunnerPanel({
               پیشنهادی برای اسکن واقعی روی سیم‌کارت (بدون Termux)
             </p>
             <h2 className="mt-1 text-lg font-semibold text-white">
-              اپلیکیشن اندروید نسخه ۲.۰ (APK) با اسکنر بومی SSLSocket + SNI
+              اپلیکیشن اندروید نسخه ۲.۳ (APK) با اسکنر بومی + VPN داخلی Xray
             </h2>
             <p className="mt-1.5 text-sm leading-relaxed text-[#94A3B8]">
-              نسخه حرفه‌ای v2.0.0 شامل سنجش Jitter و Packet Loss، انتخاب پورت و Fingerprint دلخواه، خروجی اشتراک Base64، اشتراک‌گذاری مستقیم، تست مجدد تک‌آیپی و ذخیره خودکار تنظیمات و نتایج روی اینترنت سیم‌کارت شما (بدون Termux).
+              نسخه ۲.۳ شامل رابط کامل اسکنر و VPN، خلاصه نتایج، اتصال Xray، سنجش Jitter و Packet Loss، اشتراک Base64 و اسکن مستقیم روی اینترنت سیم‌کارت.
             </p>
           </div>
 
@@ -110,7 +110,7 @@ export function LocalRunnerPanel({
             <p className="text-xs font-medium text-[#60A5FA]">گام ۲ · ساخت ابری رایگان</p>
             <h3 className="mt-1 text-sm font-semibold text-white">دریافت فایل app-debug.apk</h3>
             <p className="mt-1.5 text-xs leading-relaxed text-[#94A3B8]">
-              در GitHub وارد تب Actions شوید؛ پس از حدود ۲ دقیقه بدون نیاز به Android Studio، فایل{' '}
+              در GitHub وارد تب Actions شوید؛ پس از پایان فرایند ساخت، بدون نیاز به Android Studio فایل{' '}
               <span className="font-mono text-[#CBD5E1]" dir="ltr">
                 app-debug.apk
               </span>{' '}
@@ -119,9 +119,9 @@ export function LocalRunnerPanel({
           </div>
           <div>
             <p className="text-xs font-medium text-[#60A5FA]">گام ۳ · اسکن و ایمپورت</p>
-            <h3 className="mt-1 text-sm font-semibold text-white">اتصال یکجا به v2rayNG</h3>
+            <h3 className="mt-1 text-sm font-semibold text-white">اسکن، خلاصه و اتصال VPN</h3>
             <p className="mt-1.5 text-xs leading-relaxed text-[#94A3B8]">
-              فیلترشکن را خاموش کنید، داخل اپلیکیشن اسکن را بزنید تا مستقیم روی سیم‌کارت IPv4/IPv6 اسکن شود و با دکمه «باز کردن v2rayNG» کانفیگ‌ها را ایمپورت کنید.
+              داخل اپلیکیشن از تب‌های اسکنر و VPN استفاده کنید؛ اتصال سیستمی Xray، خلاصه نتایج و اسکن مستقیم IPv4/IPv6 در همان برنامه در دسترس است.
             </p>
           </div>
         </div>
@@ -129,7 +129,7 @@ export function LocalRunnerPanel({
         <p className="mt-5 border-t border-[#1E2B45] pt-4 text-xs leading-relaxed text-[#94A3B8]">
           فایل‌های اصلی داخل پکیج:{' '}
           <span className="font-mono text-[#CBD5E1]" dir="ltr">
-            ScannerEngine.kt · MainActivity.kt · scanner.html · build.gradle.kts · .github/workflows/build-apk.yml
+            index.html و assets/ (رابط فعلی برنامه) · MainActivity.kt · XrayVpnService.kt · build.gradle.kts
           </span>
         </p>
       </section>

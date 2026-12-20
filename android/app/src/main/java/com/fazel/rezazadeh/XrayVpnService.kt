@@ -181,7 +181,11 @@ class XrayVpnService : VpnService() {
         }
     }
 
-    private fun connectConfig(cfg: QueuedConfig, isFailover: Boolean) {
+    private fun connectConfig(
+        cfg: QueuedConfig,
+        isFailover: Boolean,
+        attemptsRemaining: Int = failoverQueue.size
+    ) {
         val hasCore = XrayCoreBridge.isAvailable()
         if (!hasCore) {
             failAndStop("هسته Xray-core (libv2ray.aar) در این بیلد وجود ندارد.")
@@ -224,10 +228,14 @@ class XrayVpnService : VpnService() {
         val startRes = XrayCoreBridge.startLoop(controller, cfg.configJson, tun.fd)
         if (startRes.isFailure) {
             val err = startRes.exceptionOrNull()?.message ?: "خطا در شروع هسته Xray-core."
-            if (isFailover && currentQueueIndex + 1 < failoverQueue.size) {
-                currentQueueIndex++
+            if (attemptsRemaining > 1) {
+                currentQueueIndex = (currentQueueIndex + 1) % failoverQueue.size
                 failoverCount++
-                connectConfig(failoverQueue[currentQueueIndex], isFailover = true)
+                connectConfig(
+                    failoverQueue[currentQueueIndex],
+                    isFailover = true,
+                    attemptsRemaining = attemptsRemaining - 1
+                )
                 return
             }
             failAndStop(err)
@@ -311,7 +319,11 @@ class XrayVpnService : VpnService() {
                         if (autoFailover && consecutiveErrors >= failoverMaxErrors && failoverQueue.size > 1) {
                             currentQueueIndex = (currentQueueIndex + 1) % failoverQueue.size
                             failoverCount++
-                            connectConfig(failoverQueue[currentQueueIndex], isFailover = true)
+                            connectConfig(
+                                failoverQueue[currentQueueIndex],
+                                isFailover = true,
+                                attemptsRemaining = failoverQueue.size - 1
+                            )
                             return@launch
                         }
                     }

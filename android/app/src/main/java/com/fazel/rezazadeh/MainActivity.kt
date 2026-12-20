@@ -14,6 +14,8 @@ import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import android.webkit.JavascriptInterface
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -29,6 +31,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 class MainActivity : AppCompatActivity() {
+    companion object {
+        private const val APP_ASSET_HOST = "appassets.androidplatform.net"
+    }
+
     private lateinit var webView: WebView
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     @Volatile
@@ -77,10 +83,53 @@ class MainActivity : AppCompatActivity() {
             cacheMode = WebSettings.LOAD_NO_CACHE
         }
         webView.setBackgroundColor(0xFF0B1120.toInt())
-        webView.webViewClient = WebViewClient()
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(
+                view: WebView?,
+                request: WebResourceRequest
+            ): Boolean {
+                val uri = request.url
+                return uri.scheme != "https" || uri.host != APP_ASSET_HOST
+            }
+
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest
+            ): WebResourceResponse? {
+                val uri = request.url
+                if (uri.scheme != "https" || uri.host != APP_ASSET_HOST) return null
+
+                val assetPath = uri.path.orEmpty().trimStart('/').ifBlank { "index.html" }
+                val mimeType = when (assetPath.substringAfterLast('.', "").lowercase()) {
+                    "css" -> "text/css"
+                    "html" -> "text/html"
+                    "ico" -> "image/x-icon"
+                    "js", "mjs" -> "application/javascript"
+                    "json", "webmanifest" -> "application/json"
+                    "png" -> "image/png"
+                    "svg" -> "image/svg+xml"
+                    "woff" -> "font/woff"
+                    "woff2" -> "font/woff2"
+                    else -> "application/octet-stream"
+                }
+
+                return try {
+                    WebResourceResponse(mimeType, "UTF-8", assets.open(assetPath))
+                } catch (_: java.io.IOException) {
+                    WebResourceResponse(
+                        "text/plain",
+                        "UTF-8",
+                        404,
+                        "Not Found",
+                        emptyMap(),
+                        "App asset not found".byteInputStream()
+                    )
+                }
+            }
+        }
         webView.addJavascriptInterface(AndroidScannerBridge(), "AndroidScanner")
         webView.addJavascriptInterface(AndroidVpnBridge(), "AndroidVpn")
-        webView.loadUrl("file:///android_asset/scanner.html")
+        webView.loadUrl("https://$APP_ASSET_HOST/index.html")
     }
 
     override fun onDestroy() {

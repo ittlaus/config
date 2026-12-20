@@ -717,9 +717,16 @@ object ScannerEngine {
             }
             if (edgeIp.isEmpty()) edgeIp = "104.16.132.229"
 
-            emit(JSONObject().put("type", "sniStatus").put("msg", "تست زنده ${hosts.size} دامنه روی $edgeIp..."))
+            emit(
+                JSONObject()
+                    .put("type", "sniStatus")
+                    .put("msg", "تست زنده ${hosts.size} دامنه روی $edgeIp...")
+                    .put("edgeIp", edgeIp)
+                    .put("total", hosts.size)
+            )
             val sem = Semaphore(12)
             val alive = AtomicInteger(0)
+            val tested = AtomicInteger(0)
             hosts.map { host ->
                 async {
                     sem.withPermit {
@@ -733,6 +740,12 @@ object ScannerEngine {
                                 .put("status", res.status)
                             emit(JSONObject().put("type", "sniFound").put("item", item))
                         }
+                        emit(
+                            JSONObject()
+                                .put("type", "sniProgress")
+                                .put("done", tested.incrementAndGet())
+                                .put("total", hosts.size)
+                        )
                     }
                 }
             }.awaitAll()

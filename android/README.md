@@ -1,6 +1,6 @@
-# اسکنر کلودفلر v2.1.0 (`com.fazel.rezazadeh`)
+# اسکنر کلودفلر و VPN Xray v2.3.0 (`com.fazel.rezazadeh`)
 
-پروژه کامل اندروید (Kotlin + Coroutines + WebView بومی) با شناسه بسته `com.fazel.rezazadeh`، آماده نصب مستقیم، انتشار در **مایکت (APK)** و **گوگل پلی (AAB)**.
+پروژه اندروید شامل رابط فعلی اسکنر و VPN، خلاصه نتایج، Kotlin و WebView بومی با شناسه بسته `com.fazel.rezazadeh`، آماده انتشار در **مایکت (APK)** و **گوگل پلی (AAB)**.
 
 ## امضای نسخه انتشار (Release Keystore) در GitHub Secrets
 
