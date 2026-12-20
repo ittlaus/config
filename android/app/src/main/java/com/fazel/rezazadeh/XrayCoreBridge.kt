@@ -68,7 +68,10 @@ object XrayCoreBridge {
         }
     }
 
-    fun createController(onEmit: (Long, String?) -> Unit): Any? {
+    fun createController(
+        onProtect: ((Int) -> Boolean)? = null,
+        onEmit: (Long, String?) -> Unit
+    ): Any? {
         return try {
             val libClazz = Class.forName(LIB_CLASS)
             val cbClazz = Class.forName(CALLBACK_CLASS)
@@ -82,6 +85,10 @@ object XrayCoreBridge {
                         val msg = args?.getOrNull(1) as? String
                         onEmit(code, msg)
                         0L
+                    }
+                    "protect" -> {
+                        val fd = (args?.getOrNull(0) as? Number)?.toInt() ?: -1
+                        if (fd >= 0 && onProtect != null) onProtect(fd) else true
                     }
                     "startup", "shutdown" -> 0L
                     else -> {

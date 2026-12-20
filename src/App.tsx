@@ -701,10 +701,12 @@ export default function App() {
         eventSourceRef.current = null;
         stopTimer();
         setIsScanning(false);
+        const msg =
+          'ارتباط با سرور اسکن انجام نشد. در نسخه وب/مرورگر اسکن از سرور ابری انجام می‌شود که بدون فیلترشکن روی نت سیم‌کارت ممکن است مسدود باشد؛ برای اسکن مستقیم روی سیم‌کارت بدون فیلترشکن از اپلیکیشن اندروید (app-release.apk) استفاده کنید.';
         setProgress((prev) => ({
           ...prev,
-          errorMsg: 'ارتباط با سرور اسکن قطع شد. دوباره تلاش کنید.',
-          statusMsg: 'ارتباط با سرور اسکن قطع شد.',
+          errorMsg: msg,
+          statusMsg: msg,
         }));
       }
     };
@@ -712,7 +714,58 @@ export default function App() {
 
   const handleRetestIp = useCallback(
     async (item: ScanResultItem) => {
-      if (isNativeAndroidScanner() || !parsedTemplate.ok) return;
+      if (!parsedTemplate.ok) return;
+      if (isNativeAndroidScanner() && window.AndroidScanner?.probeIp) {
+        setRetestingIp(item.ip);
+        const timer = setTimeout(() => {
+          setRetestingIp((prev) => (prev === item.ip ? null : prev));
+        }, 12000);
+        window.__onNativeProbeResult = (raw: string) => {
+          clearTimeout(timer);
+          try {
+            const data = JSON.parse(raw) as {
+              ok?: boolean;
+              item?: ScanResultItem;
+              msg?: string;
+            };
+            if (data.ok && data.item) {
+              const updated = data.item;
+              setResults((prev) => {
+                const next = prev.map((r) => (r.ip === updated.ip ? updated : r));
+                next.sort((a, b) => b.score - a.score);
+                return next;
+              });
+              setPinnedItems((prev) =>
+                prev.map((p) => (p.ip === updated.ip ? updated : p)),
+              );
+              showToast(
+                `تست مجدد ${updated.ip}: ${Math.round(updated.ping)}ms · ${updated.speed.toFixed(1)}Mbps`,
+              );
+            } else {
+              showToast(data.msg || 'آیپی در تست مجدد پاسخ نداد.');
+            }
+          } catch {
+            showToast('خطا در خواندن نتیجه تست مجدد.');
+          } finally {
+            setRetestingIp(null);
+          }
+        };
+        window.AndroidScanner.probeIp(
+          JSON.stringify({
+            ip: item.ip,
+            template: settings.template.trim(),
+            portOverride: settings.portOverride || 0,
+            fpOverride: settings.fpOverride,
+            remarkFormat: settings.remarkFormat,
+            preset: settings.preset,
+            timeout: settings.timeout,
+            stabilityCheck: settings.stabilityCheck,
+            strictMode: settings.strictMode,
+          }),
+        );
+        return;
+      }
+      if (isNativeAndroidScanner()) return;
       setRetestingIp(item.ip);
       try {
         const params = new URLSearchParams({
@@ -750,7 +803,7 @@ export default function App() {
           showToast(data.error || 'آیپی در تست مجدد پاسخ نداد.');
         }
       } catch {
-        showToast('خطا در برقراری ارتباط برای تست مجدد.');
+        showToast('ارتباط با سرور برای تست مجدد انجام نشد (در نت سیم‌کارت بدون فیلترشکن از APK استفاده کنید).');
       } finally {
         setRetestingIp(null);
       }

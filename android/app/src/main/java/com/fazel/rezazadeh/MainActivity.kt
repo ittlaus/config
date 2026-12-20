@@ -188,6 +188,15 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun emitProbeResult(payload: JSONObject) {
+        val quoted = JSONObject.quote(payload.toString())
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed) {
+                webView.evaluateJavascript("window.__onNativeProbeResult && window.__onNativeProbeResult($quoted);", null)
+            }
+        }
+    }
+
     inner class AndroidScannerBridge {
         @JavascriptInterface
         fun startScan(paramsJson: String) {
@@ -225,7 +234,7 @@ class MainActivity : AppCompatActivity() {
         fun probeIp(paramsJson: String) {
             scope.launch {
                 val res = ScannerEngine.probeSingleIp(paramsJson)
-                emitToWeb(res)
+                emitProbeResult(res)
             }
         }
 

@@ -463,7 +463,6 @@ export function buildXrayConfigObject(
       streamSettings: {
         sockopt: {
           tcpNoDelay: true,
-          mark: 255,
         },
       },
     });

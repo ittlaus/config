@@ -317,7 +317,9 @@ export function SniFinderPanel({
         esRef.current = null;
         stopTimer();
         setIsScanning(false);
-        setErrorMsg('ارتباط با موتور جست‌وجوی SNI قطع شد. دوباره تلاش کنید.');
+        setErrorMsg(
+          'ارتباط با سرور جست‌وجوی SNI انجام نشد. در نسخه وب بدون فیلترشکن، سرور ابری ممکن است روی نت سیم‌کارت مسدود باشد؛ برای تست مستقیم از APK اندروید (app-release.apk) استفاده کنید.',
+        );
       }
     };
   }, [category, country, customDomains, discoverSubs, onlyCf, port, stopTimer]);

@@ -71,6 +71,7 @@ export interface InstalledAppInfo {
 export interface NativeAndroidScannerBridge {
   startScan: (paramsJson: string) => void;
   startSniScan?: (paramsJson: string) => void;
+  probeIp?: (paramsJson: string) => void;
   stopScan: () => void;
   copyText?: (text: string) => boolean;
   shareText?: (text: string) => boolean;
@@ -93,6 +94,7 @@ declare global {
     AndroidScanner?: NativeAndroidScannerBridge;
     AndroidVpn?: NativeAndroidVpnBridge;
     __onNativeScanEvent?: (jsonPayload: string) => void;
+    __onNativeProbeResult?: (jsonPayload: string) => void;
     __onNativeVpnState?: (jsonPayload: string) => void;
     __onNativeDelayResult?: (jsonPayload: string) => void;
   }

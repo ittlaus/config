@@ -1,6 +1,7 @@
 package com.fazel.rezazadeh
 
 import android.net.Uri
+import android.os.Build
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -468,8 +469,12 @@ object ScannerEngine {
             if (tpl.sni.any { it.isLetter() }) {
                 params.serverNames = listOf(SNIHostName(tpl.sni))
             }
-            if (isWs) {
-                params.applicationProtocols = arrayOf("http/1.1")
+            if (isWs && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                try {
+                    params.applicationProtocols = arrayOf("http/1.1")
+                } catch (_: Throwable) {
+                    // Ignore on older/OEM Conscrypt implementations
+                }
             }
             tls.sslParameters = params
             tls.startHandshake()
@@ -518,7 +523,7 @@ object ScannerEngine {
                 "ok",
                 LatencyResult(ip, (measured * 10.0).roundToInt() / 10.0, family, colo, status, wsOk)
             )
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             return@withContext ProbeOutcome(false, if (secured) "ws_rejected" else "tls_failed")
         } finally {
             try { sslSocket?.close() } catch (_: Exception) {}
@@ -557,7 +562,31 @@ object ScannerEngine {
         sslContext: SSLContext,
         ip: String,
         port: Int,
-        maxDurationMs: Long = 3200L
+        maxDurationMs: Long = 3200L,
+        fallbackHost: String = ""
+    ): Double = withContext(Dispatchers.IO) {
+        val targets = linkedSetOf(
+            "speed.cloudflare.com" to "/__down?bytes=2000000",
+            "cdnjs.cloudflare.com" to "/ajax/libs/three.js/r128/three.min.js"
+        )
+        val cleanFallback = fallbackHost.trim()
+        if (cleanFallback.isNotEmpty() && HOSTNAME_RE.matches(cleanFallback)) {
+            targets.add(cleanFallback to "/")
+        }
+        for ((sniHost, reqPath) in targets) {
+            val mbps = runSingleSpeedProbe(sslContext, ip, port, sniHost, reqPath, maxDurationMs)
+            if (mbps > 0.0) return@withContext mbps
+        }
+        0.0
+    }
+
+    private suspend fun runSingleSpeedProbe(
+        sslContext: SSLContext,
+        ip: String,
+        port: Int,
+        sniHost: String,
+        reqPath: String,
+        maxDurationMs: Long
     ): Double = withContext(Dispatchers.IO) {
         var rawSocket: Socket? = null
         var sslSocket: SSLSocket? = null
@@ -567,14 +596,14 @@ object ScannerEngine {
             s.connect(InetSocketAddress(InetAddress.getByName(ip), port), 2800)
             s.soTimeout = 2800
 
-            val tls = sslContext.socketFactory.createSocket(s, "speed.cloudflare.com", port, true) as SSLSocket
+            val tls = sslContext.socketFactory.createSocket(s, sniHost, port, true) as SSLSocket
             sslSocket = tls
             val params = tls.sslParameters
-            params.serverNames = listOf(SNIHostName("speed.cloudflare.com"))
+            params.serverNames = listOf(SNIHostName(sniHost))
             tls.sslParameters = params
             tls.startHandshake()
 
-            val req = "GET /__down?bytes=2000000 HTTP/1.1\r\nHost: speed.cloudflare.com\r\nConnection: close\r\nUser-Agent: Mozilla/5.0\r\n\r\n"
+            val req = "GET $reqPath HTTP/1.1\r\nHost: $sniHost\r\nConnection: close\r\nUser-Agent: Mozilla/5.0\r\n\r\n"
             tls.outputStream.write(req.toByteArray(Charsets.US_ASCII))
             tls.outputStream.flush()
 
@@ -620,7 +649,7 @@ object ScannerEngine {
             if (durationSec > 0 && downloaded > 10000L) {
                 return@withContext ((downloaded * 8.0) / (durationSec * 1_000_000.0) * 100.0).roundToInt() / 100.0
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         } finally {
             try { sslSocket?.close() } catch (_: Exception) {}
             try { rawSocket?.close() } catch (_: Exception) {}
@@ -659,7 +688,7 @@ object ScannerEngine {
             } else {
                 StabilityResult(first.pingMs, 0.0, 0)
             }
-            val mbps = testIpSpeed(sslContext, ip, effectivePort)
+            val mbps = testIpSpeed(sslContext, ip, effectivePort, fallbackHost = tpl.sni)
             val score = calculateScore(stability.avgPing, mbps, stability.jitter, stability.loss, preset)
             val item = ScoredResult(
                 ip = ip,
@@ -708,14 +737,26 @@ object ScannerEngine {
             val poolV4 = COUNTRY_V4[country] ?: CF_IPV4_CIDRS
             val sslContext = createProbeSslContext()
             emit(JSONObject().put("type", "sniStatus").put("msg", "در حال انتخاب آیپی سالم کلودفلر..."))
+            val probeSnis = listOf(
+                "cdnjs.cloudflare.com",
+                "www.cloudflare.com",
+                "one.one.one.one",
+                "speed.cloudflare.com",
+                "developers.cloudflare.com"
+            )
             var edgeIp = ""
-            for (cand in generateRandomIps(poolV4, 10, 4)) {
-                if (testIpLatency(sslContext, cand, port, "speed.cloudflare.com", "speed.cloudflare.com", 1600) != null) {
-                    edgeIp = cand
-                    break
+            val fallbackEdges = generateRandomIps(poolV4, 12, 4) + listOf(
+                "104.16.132.229", "104.18.2.161", "162.159.135.42", "172.64.155.209", "188.114.96.3"
+            )
+            outer@ for (cand in fallbackEdges) {
+                for (probeSni in probeSnis.take(2)) {
+                    if (testIpLatency(sslContext, cand, port, probeSni, probeSni, 1600) != null) {
+                        edgeIp = cand
+                        break@outer
+                    }
                 }
             }
-            if (edgeIp.isEmpty()) edgeIp = "104.16.132.229"
+            if (edgeIp.isEmpty()) edgeIp = fallbackEdges.firstOrNull() ?: "104.16.132.229"
 
             emit(
                 JSONObject()
@@ -896,10 +937,18 @@ object ScannerEngine {
             }.awaitAll()
 
             if (alive.isEmpty()) {
+                val diagMsg = when {
+                    tlsFailed.get() >= candidates.size ->
+                        "هیچ اتصال TLS برقرار نشد (احتمالاً SNI قالب روی نت سیم‌کارت محدود شده یا اینترنت قطع است). حالت سخت‌گیرانه یا SNI قالب را تغییر دهید."
+                    wsRejected.get() > tlsFailed.get() ->
+                        "TLS برقرار شد ولی هندشیک WebSocket (101) رد شد. مقدار Path/Host/SNI قالب یا پورت را بررسی کنید."
+                    else ->
+                        "هیچ آیپی از تست واقعی WebSocket (101) / TLS عبور نکرد. لینک قالب، SNI یا پورت را بررسی کنید."
+                }
                 emit(
                     JSONObject()
                         .put("type", "done")
-                        .put("msg", "هیچ آیپی از تست واقعی WebSocket (101) / TLS عبور نکرد. لینک قالب یا پورت را بررسی کنید.")
+                        .put("msg", diagMsg)
                         .put("totalScanned", candidates.size)
                         .put("aliveCount", 0)
                         .put("elapsedMs", (System.nanoTime() - startedNs) / 1_000_000L)
@@ -945,7 +994,7 @@ object ScannerEngine {
                     highLoss.incrementAndGet()
                     continue
                 }
-                val mbps = testIpSpeed(sslContext, cand.ip, effectivePort)
+                val mbps = testIpSpeed(sslContext, cand.ip, effectivePort, fallbackHost = tpl.sni)
                 if (strictMode && minSpeedMbps > 0.0 && mbps < minSpeedMbps) {
                     lowSpeed.incrementAndGet()
                     continue

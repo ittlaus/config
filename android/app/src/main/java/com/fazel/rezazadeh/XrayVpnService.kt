@@ -214,7 +214,9 @@ class XrayVpnService : VpnService() {
         }
         tunInterface = tun
 
-        val controller = XrayCoreBridge.createController { _, msg ->
+        val controller = XrayCoreBridge.createController(
+            onProtect = { fd -> protect(fd) }
+        ) { _, msg ->
             if (!msg.isNullOrBlank() && msg.contains("error", ignoreCase = true)) {
                 updateState { put("lastError", msg.take(140)) }
             }
@@ -225,7 +227,8 @@ class XrayVpnService : VpnService() {
         }
         coreController = controller
 
-        val startRes = XrayCoreBridge.startLoop(controller, cfg.configJson, tun.fd)
+        val safeConfigJson = sanitizeGeoRulesIfMissing(cfg.configJson)
+        val startRes = XrayCoreBridge.startLoop(controller, safeConfigJson, tun.fd)
         if (startRes.isFailure) {
             val err = startRes.exceptionOrNull()?.message ?: "خطا در شروع هسته Xray-core."
             if (attemptsRemaining > 1) {
@@ -389,6 +392,59 @@ class XrayVpnService : VpnService() {
             put("coreAvailable", XrayCoreBridge.isAvailable())
         }
         stopSelf()
+    }
+
+    private fun hasValidGeoFile(name: String): Boolean {
+        val f = File(filesDir, name)
+        return f.exists() && f.length() > 10_000L
+    }
+
+    private fun sanitizeGeoRulesIfMissing(rawJson: String): String {
+        val hasGeoIp = hasValidGeoFile("geoip.dat")
+        val hasGeoSite = hasValidGeoFile("geosite.dat")
+        if (hasGeoIp && hasGeoSite) return rawJson
+        return try {
+            val root = JSONObject(rawJson)
+            val routing = root.optJSONObject("routing")
+            val rules = routing?.optJSONArray("rules")
+            if (rules != null) {
+                val filtered = JSONArray()
+                for (i in 0 until rules.length()) {
+                    val rule = rules.optJSONObject(i) ?: continue
+                    val domains = rule.optJSONArray("domain")
+                    val ips = rule.optJSONArray("ip")
+                    val needsSite = !hasGeoSite && domains != null && (0 until domains.length()).any {
+                        domains.optString(it).startsWith("geosite:")
+                    }
+                    val needsIp = !hasGeoIp && ips != null && (0 until ips.length()).any {
+                        ips.optString(it).startsWith("geoip:") && ips.optString(it) != "geoip:private"
+                    }
+                    if (!needsSite && !needsIp) filtered.put(rule)
+                }
+                routing.put("rules", filtered)
+            }
+            val dns = root.optJSONObject("dns")
+            val servers = dns?.optJSONArray("servers")
+            if (!hasGeoSite && servers != null) {
+                val cleanServers = JSONArray()
+                for (i in 0 until servers.length()) {
+                    val entry = servers.opt(i)
+                    if (entry is JSONObject) {
+                        val domains = entry.optJSONArray("domains")
+                        val usesGeoSite = domains != null && (0 until domains.length()).any {
+                            domains.optString(it).startsWith("geosite:")
+                        }
+                        if (!usesGeoSite) cleanServers.put(entry)
+                    } else {
+                        cleanServers.put(entry)
+                    }
+                }
+                dns.put("servers", cleanServers)
+            }
+            root.toString()
+        } catch (_: Exception) {
+            rawJson
+        }
     }
 
     private fun ensureGeoAssets() {
