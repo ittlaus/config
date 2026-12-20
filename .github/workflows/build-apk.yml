@@ -123,7 +123,7 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: gradle assembleRelease bundleRelease assembleDebug --no-daemon
 
-      - name: Verify signed outputs
+      - name: Verify build outputs
         run: |
           set -euo pipefail
           BUILD_TOOLS="$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)"
@@ -138,18 +138,18 @@ jobs:
           if [ "${RELEASE_SIGNED:-false}" = "true" ]; then
             "$BUILD_TOOLS/zipalign" -c 4 "$RELEASE_APK"
             "$BUILD_TOOLS/apksigner" verify --verbose "$RELEASE_APK"
+            BADGING="$("$BUILD_TOOLS/aapt" dump badging "$RELEASE_APK")"
+            printf '%s\n' "$BADGING" | head -n 15
+            if grep -q "application-debuggable" <<<"$BADGING"; then
+              echo "::error::app-release.apk must not be debuggable."
+              exit 1
+            fi
           else
             ALIGNED_APK="$RUNNER_TEMP/app-release-aligned.apk"
             "$BUILD_TOOLS/zipalign" -f -p 4 "$RELEASE_APK" "$ALIGNED_APK"
             mv "$ALIGNED_APK" "$RELEASE_APK"
             "$BUILD_TOOLS/zipalign" -c 4 "$RELEASE_APK"
             echo "::warning::Release APK and AAB are unsigned and cannot be published to app stores."
-          fi
-          BADGING="$("$BUILD_TOOLS/aapt" dump badging "$RELEASE_APK")"
-          printf '%s\n' "$BADGING" | head -n 15
-          if grep -q "application-debuggable" <<<"$BADGING"; then
-            echo "::error::app-release.apk must not be debuggable."
-            exit 1
           fi
 
       - name: Upload release artifacts
