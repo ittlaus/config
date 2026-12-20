@@ -115,7 +115,7 @@ jobs:
           echo "ARTIFACT_SUFFIX=signed" >> "$GITHUB_ENV"
           echo "Release keystore decoded and verified successfully."
 
-      - name: Build signed APK + AAB
+      - name: Build Android APK + AAB
         working-directory: android
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -133,12 +133,16 @@ jobs:
           test -s "$RELEASE_APK"
           test -s "$DEBUG_APK"
           test -s "$RELEASE_AAB"
-          "$BUILD_TOOLS/zipalign" -c 4 "$RELEASE_APK"
           "$BUILD_TOOLS/zipalign" -c 4 "$DEBUG_APK"
           "$BUILD_TOOLS/apksigner" verify --verbose "$DEBUG_APK"
           if [ "${RELEASE_SIGNED:-false}" = "true" ]; then
+            "$BUILD_TOOLS/zipalign" -c 4 "$RELEASE_APK"
             "$BUILD_TOOLS/apksigner" verify --verbose "$RELEASE_APK"
           else
+            ALIGNED_APK="$RUNNER_TEMP/app-release-aligned.apk"
+            "$BUILD_TOOLS/zipalign" -f -p 4 "$RELEASE_APK" "$ALIGNED_APK"
+            mv "$ALIGNED_APK" "$RELEASE_APK"
+            "$BUILD_TOOLS/zipalign" -c 4 "$RELEASE_APK"
             echo "::warning::Release APK and AAB are unsigned and cannot be published to app stores."
           fi
           BADGING="$("$BUILD_TOOLS/aapt" dump badging "$RELEASE_APK")"
